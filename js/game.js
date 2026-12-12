@@ -1411,9 +1411,9 @@ function drawTerritories(x) {
   x.restore();
 }
 /* Catmull-Rom 스플라인 → 베지어 : 꼭짓점을 지나며 부드럽게 연결 */
-function tracePath(x, P, closed, k) {
+function tracePath(x, P, closed, k, append = false) {
   const n = P.length;
-  x.beginPath();
+  if (!append) x.beginPath();
   if (n < 3) {
     if (n === 1) { x.moveTo(P[0][0], P[0][1]); }
     else if (n === 2) { x.moveTo(P[0][0], P[0][1]); x.lineTo(P[1][0], P[1][1]); }
@@ -1587,7 +1587,7 @@ function buildTerrainLayer(camera) {
   x.fillStyle = og;
   x.fillRect(0, 0, W, H);
 
-  /* 바다 결 — 잔물결과 깊이 띠를 겹쳐 밋밋한 단색을 피한다 */
+  /* 바다 결 — 잔물결 */
   x.save();
   x.strokeStyle = 'rgba(150,208,224,.09)';
   x.lineWidth = 1;
@@ -1597,15 +1597,6 @@ function buildTerrainLayer(camera) {
     x.beginPath();
     x.moveTo(wx - rw, wy);
     x.quadraticCurveTo(wx, wy - rw * 0.3, wx + rw, wy);
-    x.stroke();
-  }
-  x.strokeStyle = 'rgba(6,20,28,.16)';
-  x.lineWidth = 26;
-  for (let i = 0; i < 5; i++) {
-    const wy = H * (0.16 + i * 0.17);
-    x.beginPath();
-    x.moveTo(0, wy);
-    x.lineTo(W, wy + 14);
     x.stroke();
   }
   x.restore();
@@ -1625,14 +1616,12 @@ function buildTerrainLayer(camera) {
   }
   x.restore();
 
-  /* 대륙 */
   const coast = projPts(T.coast);
-  x.save();
-  tracePath(x, coast, true, 0.35);
-  /* 연안 발광 — 폭을 줄여가며 겹쳐 물빛 번짐을 만든다 */
-  const halo = [[70, 0.05], [48, 0.08], [30, 0.11], [14, 0.16]];
-  halo.forEach(h => { x.strokeStyle = 'rgba(126,196,214,' + h[1] + ')'; x.lineWidth = h[0]; x.stroke(); });
-  x.restore();
+  const islands = T.islands.map(isl => projPts(isl.pts));
+  const traceLand = () => {
+    tracePath(x, coast, true, .35);
+    for (const island of islands) tracePath(x, island, true, .3, true);
+  };
 
   /* 육지 바탕 : 북쪽은 마른 초원, 남쪽은 습윤한 녹색 */
   const lg = x.createLinearGradient(0, MAP_VIEW.oy, 0, MAP_VIEW.oy + MAP_VIEW.ky * (MAP_VIEW.lat1 - MAP_VIEW.lat0));
@@ -1641,24 +1630,13 @@ function buildTerrainLayer(camera) {
   lg.addColorStop(.78, '#5d6c40');
   lg.addColorStop(1, '#4c6641');
   x.save();
-  x.shadowColor = 'rgba(0,0,0,.55)';
-  x.shadowBlur = 18;
-  tracePath(x, coast, true, 0.35);
+  // shadowBlur는 캔버스 픽셀 단위이므로 확대해도 연안의 지리적 폭을 유지한다.
+  traceLand();
+  x.shadowColor = 'rgba(85,192,188,.76)';
+  x.shadowBlur = 32 * sx * camera.scale;
   x.fillStyle = lg;
   x.fill();
   x.restore();
-
-  /* 섬 */
-  T.islands.forEach(isl => {
-    x.save();
-    tracePath(x, projPts(isl.pts), true, 0.3);
-    x.fillStyle = '#43583c';
-    x.fill();
-    x.strokeStyle = 'rgba(206,232,226,.35)';
-    x.lineWidth = 1.2;
-    x.stroke();
-    x.restore();
-  });
 
   /* 기후·지형 구획 : 지형대별 색으로 채운다 (육지로 클리핑) */
   x.save();
@@ -1736,17 +1714,14 @@ function buildTerrainLayer(camera) {
     x.restore();
   });
 
-  /* 하천 · 산맥 */
-  T.rivers.forEach(rv => drawRiverGeo(x, rv));
-  T.ranges.forEach(rg => drawRangeGeo(x, rg));
-
-  /* 해안선 */
+  // 해안선을 먼저 그려 하구에서 물길을 가로막지 않게 한다.
   x.save();
-  tracePath(x, coast, true, 0.35);
-  x.strokeStyle = 'rgba(6,22,28,.42)'; x.lineWidth = 5.2; x.stroke();
-  x.strokeStyle = 'rgba(226,244,240,.38)'; x.lineWidth = 2.4; x.stroke();
-  x.strokeStyle = 'rgba(248,253,251,.72)'; x.lineWidth = 0.9; x.stroke();
-  x.restore();
+  traceLand();
+  x.strokeStyle = 'rgba(188,222,192,.62)'; x.lineWidth = 1.25; x.stroke();
+  // 섬까지 포함한 육지 경계로 강 끝과 산봉우리의 그림자도 잘라낸다.
+  x.clip();
+  T.ranges.forEach(rg => drawRangeGeo(x, rg));
+  T.rivers.forEach(rv => drawRiverGeo(x, rv));
 
   /* 지형 이름 */
   T.rivers.forEach(rv => { if (rv.name) drawGeoLabel(x, rv.pts, rv.name, 'rgba(12,40,54,.62)', 10); });
@@ -1764,6 +1739,7 @@ function buildTerrainLayer(camera) {
     x.fillText(lk.name, sx / P.length, sy / P.length + 4);
     x.restore();
   });
+  x.restore();
   T.seas.forEach(s => {
     const p = projMap(s.lon, s.lat);
     x.save();

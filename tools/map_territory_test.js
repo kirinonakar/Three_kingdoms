@@ -16,6 +16,31 @@ function inside(point, polygon) {
   }
   return hit;
 }
+// Every river must end at the coast or at a vertex on its receiving river.
+const terrain = vm.runInContext('MAP_TERRAIN', sandbox);
+const tributaries = { '한수': '장강', '민강': '장강', '위수': '황하' };
+for (const river of terrain.rivers) {
+  const [lon, lat] = river.pts.at(-1);
+  const target = tributaries[river.name];
+  const bank = target ? terrain.rivers.find(r => r.name === target).pts : terrain.coast;
+  assert(bank.some(([x,y]) => x === lon && y === lat), river.name + ': disconnected mouth');
+  for (const point of river.pts.slice(0,-1)) {
+    assert(inside(point, terrain.coast), river.name + ': offshore at ' + point);
+  }
+}
+for (const range of terrain.ranges) {
+  for (const point of range.pts) {
+    assert(inside(point, terrain.coast) || terrain.islands.some(i => inside(point, i.pts)),
+      range.name + ': offshore at ' + point);
+  }
+}
+
+const extent = vm.runInContext('MAP_TERRITORY_EXTENT', sandbox);
+for (const point of [[121.5, 39.05], [121.85, 39.35], [122.2, 39.6]]) {
+  assert(inside(point, terrain.coast) && !inside(point, extent), 'Liaodong must stay uncolored: ' + point);
+}
+assert(inside([122.4, 37.4], extent), 'Eastern Shandong must keep its faction color');
+
 function ownersAt(point) {
   return Array.from(sandbox.regions.filter(r => inside(point, r.pts)), r => r.name);
 }
