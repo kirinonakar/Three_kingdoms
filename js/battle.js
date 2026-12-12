@@ -12,7 +12,7 @@ const Battle = (function () {
   const CARD_FIT = 0.97;
   let B = null, cv = null, ctx = null;
   const camera = { scale: 1, px: 0, py: 0 };
-  let navigation = null, canvasObserver = null;
+  let navigation = null, miniNavigation = null, canvasObserver = null;
   let fittedViewport = '';
 
   // 휠·버튼은 목표 배율에 누적하고, 핀치·드래그는 손가락 위치를 그대로 따른다.
@@ -73,7 +73,7 @@ const Battle = (function () {
   }
 
   function zoomAt(factor, ax, ay) {
-    if (navigation && navigation.active) return;
+    if (navigation?.active || miniNavigation?.active) return;
     const from = zoomTarget || camera;
     const scale = cl(from.scale * factor, 1, 4), ratio = scale / from.scale;
     if (scale === from.scale) return;
@@ -286,7 +286,7 @@ const Battle = (function () {
             '<div class="battle-geography"><div><b>' + B.geo.region + ' · '+B.geo.site+'</b><span>' + (B.opts.siege?B.geo.detail:B.geo.tactics) + '</span></div><span class="north">↑ 북</span></div>' +
             '<div class="battle-viewport" id="bViewport"><canvas id="battleCanvas" aria-label="' + B.opts.city.name + ' 전술 전장" width="' + (COLS * TILE) + '" height="' + (ROWS * TILE) + '"></canvas>' +
               '<details id="bMinimap" class="minimap-panel battle-minimap" open><summary>전장 미니맵<span class="minimap-fold" aria-hidden="true"></span></summary>' +
-                '<canvas id="bMiniCanvas" width="296" height="205" role="img" aria-label="전장 전체 지도 · 파란 원은 아군, 붉은 마름모는 적군" title="전체 전장 · 누르면 해당 위치로 이동"></canvas>' +
+                '<canvas id="bMiniCanvas" width="296" height="205" role="img" aria-label="전장 전체 지도 · 표시 영역을 드래그해 이동 · 파란 원은 아군, 붉은 마름모는 적군" title="전체 전장 · 클릭하거나 표시 영역을 드래그해 이동"></canvas>' +
                 '<div class="battle-minimap-legend"><span class="friendly">● 아군 <b id="bMiniFriendly">0</b></span><span class="hostile">◆ 적군 <b id="bMiniHostile">0</b></span></div></details></div>' +
             '<div class="terrain-legend"><span><i class="land"></i>평지</span><span><i class="forest"></i>숲 +15%</span><span><i class="mountain"></i>산 +25%</span>' + (B.opts.siege?'<span><i class="fort"></i>성 +40%</span>':'') + '<span><i class="water"></i>물 · 진입 불가</span><span><i class="ford"></i>여울 · 방어 -15% · 이동 2~3</span></div>' +
             '<div class="map-hint" id="bTerrainInfo"></div>' +
@@ -320,15 +320,11 @@ const Battle = (function () {
     ctx = cv.getContext('2d');
     releaseMinimapDrag = bindMinimapDrag($('bMinimap'));
     $('bMinimap').addEventListener('toggle', drawMinimap);
-    const mini = $('bMiniCanvas');
-    if (mini) mini.addEventListener('pointerup', e => {
-      if (!B || e.button !== 0) return;
-      const r = mini.getBoundingClientRect();
-      if (!r.width || !r.height) return;
-      setCamera({
-        px: COLS*TILE/2 - (e.clientX-r.left)/r.width*COLS*TILE*camera.scale,
-        py: ROWS*TILE/2 - (e.clientY-r.top)/r.height*ROWS*TILE*camera.scale
-      });
+    miniNavigation = bindMiniViewport($('bMiniCanvas'), {
+      camera, size: () => ({ width: COLS*TILE, height: ROWS*TILE }),
+      enabled: () => !!B && !B.over,
+      begin: () => { stopCamera(); hideUnitTooltip(); },
+      write: setCamera, end: scheduleCamera
     });
     navigation = bindCanvasNavigation(cv, {
       size: () => ({ width: COLS * TILE, height: ROWS * TILE, maxScale: 4 }),
@@ -517,7 +513,7 @@ const Battle = (function () {
     if (releaseMinimapDrag) releaseMinimapDrag();
     releaseMinimapDrag = null;
     if (canvasObserver) canvasObserver.disconnect();
-    canvasObserver = null; navigation = null; fittedViewport = '';
+    canvasObserver = null; navigation = miniNavigation = null; fittedViewport = '';
     if (typeof window !== 'undefined' && window.removeEventListener) {
       window.removeEventListener('resize', fitCanvas);
       window.removeEventListener('orientationchange', fitCanvas);
@@ -2844,7 +2840,7 @@ const Battle = (function () {
       B.backdrop=B.backdropBase; B.backdropKey=key;
     }
     const old=B.backdrop.__view;
-    if (!zoomTarget && !(navigation && navigation.active) && (old.scale!==camera.scale || old.px!==camera.px || old.py!==camera.py)) {
+    if (!zoomTarget && !navigation?.active && !miniNavigation?.active && (old.scale!==camera.scale || old.px!==camera.px || old.py!==camera.py)) {
       B.backdrop=camera.scale===1?B.backdropBase:rasterize(camera);
     }
     // 이전 확대 영역 밖이 드러나는 경우에만 전체 배경을 먼저 채운다.

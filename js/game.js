@@ -82,6 +82,58 @@ function bindCanvasNavigation(canvas, { size, read, write, tap, enabled = () => 
   return { get active() { return pointers.size > 0; } };
 }
 
+// 미니맵에서 보이는 화면의 왼쪽 위가 (0,0), 오른쪽 아래가 (1,1)이다.
+// 드래그는 처음 잡은 위치를 유지하고, 짧은 클릭은 해당 지점을 중앙에 놓는다.
+function bindMiniViewport(mini, { camera, size, enabled, begin, write, end }) {
+  if (!mini) return null;
+  let press = null;
+  const point = e => {
+    const r = mini.getBoundingClientRect();
+    if (!r.width || !r.height) return null;
+    const { width, height } = size();
+    const x = (e.clientX-r.left) / r.width * camera.scale;
+    const y = (e.clientY-r.top) / r.height * camera.scale;
+    const u = x + camera.px/width, v = y + camera.py/height;
+    return { x, y, u, v, width, height, inside: u>=0 && u<=1 && v>=0 && v<=1 };
+  };
+  mini.addEventListener('pointerdown', e => {
+    if (press || e.button!==0 || !e.isPrimary || !enabled()) return;
+    const p = point(e);
+    if (!p) return;
+    begin();
+    press = { id:e.pointerId, x:e.clientX, y:e.clientY, u:p.u, v:p.v, inside:p.inside, moved:false };
+    mini.setPointerCapture(e.pointerId);
+    if (p.inside && camera.scale>1) mini.style.cursor='grabbing';
+  });
+  const move = (e, released) => {
+    if (!enabled()) return;
+    const p = point(e);
+    if (!p) return;
+    if (!press) {
+      mini.style.cursor = p.inside && camera.scale>1 ? 'grab' : 'crosshair';
+      return;
+    }
+    if (press.id!==e.pointerId) return;
+    if (Math.hypot(e.clientX-press.x,e.clientY-press.y)>3) press.moved=true;
+    if (press.moved && press.inside) {
+      write({ px:(press.u-p.x)*p.width, py:(press.v-p.y)*p.height });
+    } else if (released) {
+      write({ px:(.5-p.x)*p.width, py:(.5-p.y)*p.height });
+    }
+  };
+  mini.addEventListener('pointermove', e => move(e,false));
+  const finish = e => {
+    if (!press || press.id!==e.pointerId) return;
+    if (e.type==='pointerup') move(e,true);
+    press=null;
+    mini.style.cursor='';
+    if (mini.hasPointerCapture(e.pointerId)) mini.releasePointerCapture(e.pointerId);
+    if (enabled()) end();
+  };
+  for (const type of ['pointerup','pointercancel','lostpointercapture']) mini.addEventListener(type,finish);
+  return { get active() { return !!press; } };
+}
+
 /* 제목은 탭으로 접고, 드래그로 이동한다. 미니맵·세력 패널의 위치는 세션 중 각각 유지한다. */
 const minimapPositions = new Map();
 function bindMinimapDrag(panel) {
@@ -928,15 +980,15 @@ function boot() {
   bindMinimapDrag(minimapPanel);
   bindMinimapDrag($('mapFactionPanel'));
   if (minimapPanel) minimapPanel.addEventListener('toggle', drawMinimap);
-  const mini = $('mapMiniCanvas');
-  if (mini) mini.addEventListener('pointerup', e => {
-    if (!G || G.battleActive || attackIntro || e.button !== 0) return;
-    const r = mini.getBoundingClientRect();
-    if (!r.width || !r.height) return;
-    stopZoomAnim();
-    view.px = MAP_WIDTH / 2 - (e.clientX - r.left) / r.width * MAP_WIDTH * view.scale;
-    view.py = MAP_HEIGHT / 2 - (e.clientY - r.top) / r.height * MAP_HEIGHT * view.scale;
-    viewClamp(); syncGoal(); hover = null; drawMap();
+  const panMap = next => {
+    Object.assign(view, next); viewClamp(); syncGoal();
+    if (!dragFrame) dragFrame = requestAnimationFrame(() => { dragFrame = 0; drawMap(); });
+  };
+  const canPan = () => !attackIntro && !!G && !G.battleActive;
+  bindMiniViewport($('mapMiniCanvas'), {
+    camera:view, size:() => ({width:MAP_WIDTH,height:MAP_HEIGHT}), enabled:canPan,
+    begin:() => { stopZoomAnim(); hover=null; },
+    write:panMap, end:() => { if (!dragFrame) drawMap(); }
   });
   if (typeof Sound !== 'undefined') Sound.boot();     // 설정 복원 + 첫 입력에서 오디오 활성화
   bindSfx();                                          // 버튼·목록 클릭 효과음
@@ -949,11 +1001,7 @@ function boot() {
   const navigation = bindCanvasNavigation(cvM, {
     size: () => ({ width: MAP_WIDTH, height: MAP_HEIGHT, maxScale: VIEW_MAX }),
     read: () => view,
-    write: next => {
-      Object.assign(view, next); viewClamp(); syncGoal();
-      if (!dragFrame) dragFrame = requestAnimationFrame(() => { dragFrame = 0; drawMap(); });
-    },
-    enabled: () => !attackIntro && !!G && !G.battleActive,
+    write: panMap, enabled: canPan,
     begin: () => { stopZoomAnim(); hover = null; cvM.style.cursor = 'grabbing'; },
     end: () => { cvM.style.cursor = 'grab'; if (!dragFrame) drawMap(); },
     tap: p => selectMapPoint(p)

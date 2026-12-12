@@ -234,6 +234,31 @@ check(!!Battle.state && !Battle.state.over, '수동: 전투가 시작되지 않�
   check(frames.size===1 && b.backdrop===base, '휠 입력 프레임 병합');
   flush();
   check(Math.abs(b.backdrop.__view.scale - Math.exp(.6)) < 1e-6, '누적 배율');
+  // 중심에서 벗어난 곳을 잡고 옮겨도 포인터 아래 지점이 바뀌지 않는다.
+  const mini = els.bMiniCanvas;
+  mini.setPointerCapture = id => { mini.capture = id; };
+  mini.hasPointerCapture = id => mini.capture === id;
+  mini.releasePointerCapture = () => { mini.capture = null; };
+  const pointer = (type,x,y) => mini.handlers[type]({
+    pointerId:1, isPrimary:true, button:0, clientX:x*594, clientY:y*378, type
+  });
+  const before = b.backdrop, cam = before.__view;
+  pointer('pointerdown',.4,.4);
+  pointer('pointermove',.5,.5);
+  flush();
+  check(b.backdrop===before, '미니맵 드래그 중 배경 재사용');
+  pointer('pointerup',.5,.5);
+  flush();
+  const after = b.backdrop.__view;
+  // 휠 중심은 두 축 모두 1/3 지점이고, 드래그 거리는 각 축의 10%이다.
+  const ratio = 1 + .1 * cam.scale / ((cam.scale-1)/3);
+  check(Math.abs(after.px/cam.px-ratio)<1e-6 && Math.abs(after.py/cam.py-ratio)<1e-6,
+    '미니맵 드래그 시작 위치 유지');
+  pointer('pointerdown',.5,.5);
+  pointer('pointercancel',.5,.5);
+  pointer('pointermove',.7,.7);
+  flush();
+  check(!mini.capture && b.backdrop.__view===after, '미니맵 드래그 취소');
   Battle.zoomReset();
   Battle.zoomBy(1.25);
   Battle.zoomReset();

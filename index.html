@@ -133,7 +133,7 @@ main{flex:1;display:flex;min-height:0}
 .minimap-panel .minimap-fold::after{content:'펼치기 ▾'}
 .minimap-panel[open] .minimap-fold::after{content:'접기 ▴'}
 .map-minimap{top:10px;right:10px;width:154px}
-#mapMiniCanvas{display:block;width:100%;height:auto;aspect-ratio:6/5;border-radius:4px;background:#0a110e;cursor:crosshair;touch-action:manipulation}
+#mapMiniCanvas{display:block;width:100%;height:auto;aspect-ratio:6/5;border-radius:4px;background:#0a110e;cursor:crosshair;touch-action:none}
 #mapFactionLegend{display:none}
 .map-faction-panel{left:10px;bottom:10px;width:188px;max-width:100%;max-height:100%;overflow:auto}
 .map-faction-panel.compact{width:108px}
@@ -538,7 +538,7 @@ input[type=checkbox]{accent-color:var(--gold2)}
 .battle-viewport{position:relative;flex:1 1 0;min-height:0;width:100%;display:flex;align-items:center;justify-content:center;overflow:hidden}
 .battle-map>.battle-viewport{flex-shrink:1}
 .battle-minimap{top:8px;right:8px;width:148px}
-#bMiniCanvas{display:block;width:100%;aspect-ratio:13/9;border-radius:4px;cursor:crosshair;touch-action:manipulation}
+#bMiniCanvas{display:block;width:100%;aspect-ratio:13/9;border-radius:4px;cursor:crosshair;touch-action:none}
 .battle-minimap-legend{display:flex;align-items:center;justify-content:space-between;gap:4px;padding-top:3px;font-size:10px;line-height:14px;white-space:nowrap;font-variant-numeric:tabular-nums}
 .battle-minimap-legend b{font-weight:500}
 .battle-minimap-legend .friendly{color:#6ab9ff}
@@ -936,7 +936,7 @@ input[type=checkbox]{accent-color:var(--gold2)}
         <canvas id="mapCanvas" width="1200" height="1000" aria-label="중원 지도"></canvas>
         <details id="mapMinimap" class="minimap-panel map-minimap" open>
           <summary>전체지도<span class="minimap-fold" aria-hidden="true"></span></summary>
-          <canvas id="mapMiniCanvas" width="288" height="240" role="img" aria-label="전체 지도 미니맵 · 누르면 해당 위치로 이동" title="전체 지도 · 누르면 해당 위치로 이동"></canvas>
+          <canvas id="mapMiniCanvas" width="288" height="240" role="img" aria-label="전체 지도 미니맵 · 클릭하거나 표시 영역을 드래그해 이동" title="전체 지도 · 클릭하거나 표시 영역을 드래그해 이동"></canvas>
         </details>
         <details id="mapFactionPanel" class="minimap-panel map-faction-panel" open aria-label="세력 일람">
           <summary>세력<span class="minimap-fold" aria-hidden="true"></span></summary>
