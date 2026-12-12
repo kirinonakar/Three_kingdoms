@@ -145,6 +145,12 @@ async function main() {
     assert.equal(h.live.size, 0, `${mood}: mute leaves sources`);
     assert.equal(h.timers.size, 0, `${mood}: mute leaves timers`);
     assert(h.stats(seconds*.6,seconds-.5).rms>0.002,`${mood}: development/release section silent`);
+    if (mood === 'battle' || mood === 'map') {
+      const section = 8 * 4 * 60 / (mood === 'battle' ? 108 : 88);
+      const bridge = h.stats(2 * section, 3 * section);
+      const finale = h.stats(3 * section, 4 * section);
+      assert(finale.rms > bridge.rms * 0.9, mood + ' loses intensity in the last eight bars');
+    }
     console.log(`PASS: ${mood}, four arrangement sections; peak ${s.peak.toFixed(3)}, RMS ${s.rms.toFixed(4)}; mute cleans up`);
   }
   {

@@ -336,6 +336,13 @@ const Sound = (function () {
         [[0,9,4],[5,12,1],[6,9,2]], [[0,7,2],[3,4,1],[4,2,3]],
         [[1,2,1],[2,5,2],[4,9,1],[5,14,3]], [[0,12,3],[4,9,2],[6,5,1]],
         [[0,7,2],[2,4,1],[3,2,4]], [[0,0,6]]
+      ],
+      // 긴 피리 선율 사이를 짧은 고쟁으로 잇고 마지막 A에서 주제의 F♯으로 돌아간다.
+      finale: [
+        [[0,4,2],[2,7,1],[3,12,3],[6,7,2]], [[0,9,3],[3,12,1],[4,9,2],[6,4,2]],
+        [[0,5,2],[2,9,1],[3,12,4]], [[0,7,2],[2,2,2],[4,7,3],[7,2,1]],
+        [[0,5,2],[2,9,2],[4,14,3],[7,9,1]], [[0,12,3],[3,9,1],[4,5,2],[6,0,2]],
+        [[0,2,2],[2,7,3],[5,2,2]], [[0,0,4],[4,4,1],[5,7,2],[7,-5,1]]
       ] },
     battle: { bpm: 108, root: 146.832, level: 0.66,
       chords: [
@@ -353,6 +360,13 @@ const Sound = (function () {
         [[0,14,2],[2,10,1],[3,5,2],[6,10,2]], [[0,12,5],[6,7,2]],
         [[0,5,2],[3,8,1],[4,12,3]], [[0,15,3],[4,12,2],[6,8,1]],
         [[0,10,2],[2,5,1],[3,2,3],[6,-2,1]], [[0,0,3],[4,-5,3]]
+      ],
+      // 25~32마디. 주제의 도약을 변주하고 마지막 A–C에서 첫 마디 D로 연결한다.
+      finale: [
+        [[0,0,2],[2,3,1],[3,7,3],[6,12,2]], [[0,8,3],[3,7,1],[4,3,2],[6,0,2]],
+        [[0,2,2],[2,5,1],[3,10,2],[5,5,1],[6,2,2]], [[0,3,2],[2,0,3],[5,3,1],[6,7,2]],
+        [[0,5,2],[2,8,2],[4,12,3],[7,10,1]], [[0,8,2],[2,12,1],[3,15,3],[6,12,2]],
+        [[0,14,2],[2,10,2],[4,5,2],[6,2,2]], [[0,7,3],[3,2,1],[4,0,2],[6,-5,1],[7,-2,1]]
       ] }
   };
   const TITLE_DEVELOPMENT = [
@@ -443,27 +457,28 @@ const Sound = (function () {
     const vel = 0.96 + Math.random() * 0.08;
     if (s.name === 'title') return playTitle(m, bus, t, i, section, eighth, vel);
 
-    const battle = s.name === 'battle', quiet = section === 3;
+    const battle = s.name === 'battle', finale = section === 3;
     const chord = m.chords[bar], bass = pitch(m.root, chord[0]);
     const part = k => pitch(m.root, chord[k]);
     if (beat === 0) {
       const barDuration = eighth * 8;
       pad(bass, t, battle ? eighth * 9 : barDuration, battle ? 0.021 : 0.013, bus, -0.08);
       bowString(part(1), t + 0.03, battle ? eighth * 8.4 : barDuration - 0.03, battle ? 0.027 : 0.016, bus, -0.36);
-      bowString(part(2), t + 0.08, battle ? eighth * 8 : barDuration - 0.08, quiet ? 0.012 : battle ? 0.018 : 0.014, bus, 0.38);
+      bowString(part(2), t + 0.08, battle ? eighth * 8 : barDuration - 0.08, battle ? 0.018 : 0.014, bus, 0.38);
     }
-    // 8마디씩 주제, 악기 교대, 고음 전개, 주제의 느슨한 재현.
-    for (const [at, n, length] of (section === 2 ? m.bridge : m.theme)[bar]) {
-      if (beat !== at || (quiet && length === 1)) continue;
+    const melody = finale ? m.finale : section === 2 ? m.bridge : m.theme;
+    for (const [at, n, length] of melody[bar]) {
+      if (beat !== at) continue;
       const f = pitch(m.root * 2, n), dur = eighth * length;
       const accent = vel * (length === 1 ? 0.72 : 1);
       if (battle) {
         bowString(f, t, dur * 0.96, 0.048 * accent, bus, -0.12);
-        if (!quiet && (section === 2 || length >= 2))
+        if (section >= 2 || length >= 2)
           pluck(f / 2, t + 0.01, 1.1, 0.061 * accent, bus, 0.24);
-        if (section === 1 && length >= 3) flute(f, t + 0.025, dur, 0.022, bus, 0.26, true);
+        if ((section === 1 || (finale && bar % 2 === 1)) && length >= 3)
+          flute(f, t + 0.025, dur, 0.022, bus, 0.26, true);
       } else {
-        const winds = (bar % 4 >= 2) !== (section === 1);
+        const winds = finale ? length >= 3 : (bar % 4 >= 2) !== (section === 1);
         if (winds || (section === 2 && length >= 3))
           flute(f, t + 0.018, dur * 0.96, 0.034 * accent, bus, 0.26, true);
         else pluck(f, t + (beat % 2 ? 0.018 : 0), Math.min(1.5 + dur * 0.55, dur + 0.46), 0.081 * accent, bus, -0.22);
@@ -472,13 +487,13 @@ const Sound = (function () {
     if (!battle) {
       // 저음이 첫 박과 셋째 박을 짚고 고쟁은 마디마다 다른 엇박으로 받는다.
       if (beat === 0) pluck(bass * 2, t, 1.95, 0.064, bus, -0.14);
-      if (beat === 4 && (!quiet || bar % 2 === 0))
+      if (beat === 4)
         bowString(bass * 2, t, eighth * 1.35, 0.041 * vel, bus, -0.18, true);
-      if (beat === (bar % 2 ? 2 : 3) || (!quiet && beat === 6) || (section === 2 && beat === 1)) {
+      if (beat === (bar % 2 ? 2 : 3) || beat === 6 || (section === 2 && beat === 1)) {
         const string = beat === 1 ? 1 : beat === 6 ? 3 : 2;
         pluck(part(string), t + 0.014, 1.45, 0.042 * vel, bus, 0.35);
       }
-      if (!quiet && beat === 7 && bar % 2 && bar !== 7)
+      if (beat === 7 && bar % 2 && bar !== 7)
         pluck(part(2) * 2, t, 0.96, 0.029 * vel, bus, -0.32);
       if (beat === 5 && bar % 2 && scene.season === 1)
         pluck(part(2) * 2, t, 1.6, 0.022, bus, -0.42);
@@ -486,15 +501,17 @@ const Sound = (function () {
     }
 
     // 전고의 3+3+2 강세에 낮은 현이 엇박으로 응답한다.
-    const drive = scene.tension, fill = bar % 4 === 3 && !quiet;
-    if (beat === 0 || (!quiet && (beat === 3 || beat === 6)) || (quiet && beat === 4 && bar % 2))
-      drum(t, (beat === 0 ? 0.16 : 0.085) * vel * (1 + drive * 0.15), beat === 3 ? 118 : 83, bus, beat === 3 ? 0.2 : -0.12);
-    if (beat === 0 || beat === 4 || (!quiet && (beat === 2 || beat === 7 || (drive > 0.5 && beat === 5))))
+    const drive = scene.tension, fill = bar % 4 === 3;
+    const swapAccents = finale && bar % 2 === 1;
+    const offbeat = swapAccents ? 2 : 3;
+    if (beat === 0 || beat === offbeat || beat === 6)
+      drum(t, (beat === 0 ? 0.16 : 0.085) * vel * (1 + drive * 0.15), beat === offbeat ? 118 : 83, bus, beat === offbeat ? 0.2 : -0.12);
+    if (beat === 0 || beat === 4 || beat === 2 || beat === 7 || (drive > 0.5 && beat === 5))
       bowString(bass * (beat === 2 || beat === 7 ? 3 : 2), t + 0.012, eighth * 0.8, 0.054 * vel, bus, 0.17, true);
-    if (!quiet && (beat === 2 || (drive > 0.3 && beat === 5))) wood(t, 0.025 * vel, bus, 0.32);
+    if (beat === (swapAccents ? 3 : 2) || (drive > 0.3 && beat === 5)) wood(t, 0.025 * vel, bus, 0.32);
     if (fill && beat === 7) {
       drum(t, 0.076, 128, bus, 0.24);
-      if (drive > 0.6 || section === 2) drum(t + eighth / 2, 0.098, 106, bus, -0.26);
+      if (drive > 0.6 || section >= 2) drum(t + eighth / 2, 0.098, 106, bus, -0.26);
     }
     if (i === 0 && section % 2 === 0) metal(m.root, t, 2.6, 0.046, bus, -0.25);
   }
