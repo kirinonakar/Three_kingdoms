@@ -949,10 +949,13 @@ function boot() {
   const navigation = bindCanvasNavigation(cvM, {
     size: () => ({ width: MAP_WIDTH, height: MAP_HEIGHT, maxScale: VIEW_MAX }),
     read: () => view,
-    write: next => { Object.assign(view, next); viewClamp(); syncGoal(); drawMap(); },
+    write: next => {
+      Object.assign(view, next); viewClamp(); syncGoal();
+      if (!dragFrame) dragFrame = requestAnimationFrame(() => { dragFrame = 0; drawMap(); });
+    },
     enabled: () => !attackIntro && !!G && !G.battleActive,
-    begin: () => { stopZoomAnim(); dragState = true; hover = null; cvM.style.cursor = 'grabbing'; },
-    end: () => { dragState = null; cvM.style.cursor = 'grab'; drawMap(); },
+    begin: () => { stopZoomAnim(); hover = null; cvM.style.cursor = 'grabbing'; },
+    end: () => { cvM.style.cursor = 'grab'; if (!dragFrame) drawMap(); },
     tap: p => selectMapPoint(p)
   });
   cvM.addEventListener('pointermove', e => {
@@ -1256,20 +1259,8 @@ function jitter(i, s) {
 /* ── 지형 렌더링 ──────────────────────────────────────────────────
    실제 경위도 데이터(MAP_TERRAIN)를 그대로 투영해 해안선·산맥·하천·호수를
    그리고, 정적인 부분은 오프스크린 캔버스에 한 번만 그려 캐시한다. */
-let terrainLayer = null;
-let terrainBaseLayer = null;
-const terrainCache = new Map();   // 보이는 영역별 지형 레이어 (최근 두 개만 유지)
-let terrainOwnership = '';        // 소유권이 바뀌면 모든 배율의 영토색도 갱신
-function terrainFor(tkey, camera, size) {
-  let c = terrainCache.get(tkey);
-  if (!c) {
-    c = buildTerrainLayer(camera);
-    c.__key = tkey; c.__size = size;
-    terrainCache.set(tkey, c);
-    if (terrainCache.size > 2) terrainCache.delete(terrainCache.keys().next().value);
-  }
-  return c;
-}
+let terrainBaseLayer = null, terrainDetailLayer = null;
+let terrainKey = '';
 
 function projPts(pts) {
   const out = new Array(pts.length);
@@ -1453,75 +1444,100 @@ function resample(P, step) {
   out.push(P[P.length - 1]);
   return out;
 }
-/* 산맥 : 능선을 따라 삼각형 봉우리를 이어 붙인다 (고봉은 설선) */
-function drawRangeGeo(x, rg) {
-  const P = resample(projPts(rg.pts), Math.max(8, rg.s * 1.1));
-  const snow = rg.s >= 7;
+// 두 지도 모두 산기슭을 원점으로 두고 왼쪽 위에서 비추는 빛을 사용한다.
+function paintPeak(x, cx, base, w, h, seed, light, dark, snow) {
+  const rand = i => jitter(seed, i+37);
+  const tip = (rand(1)-.5)*.48, shoulder = .44+rand(2)*.23;
   x.save();
-  x.globalAlpha = .72;
-  for (let i = 0; i < P.length; i++) {
-    const p = [P[i][0] + (jitter(i, 11) - .5) * rg.s,
-               P[i][1] + (jitter(i, 12) - .5) * rg.s * 1.6];
-    const h = rg.s * (.65 + jitter(i, 13) * 1.55), w = h * (.8 + jitter(i, 14) * .45);
-    /* 봉우리 밑동 그림자 — 산이 땅에 앉아 있는 느낌 */
-    const sh = x.createLinearGradient(0, p[1] - h * 0.06, 0, p[1] + h * 0.34);
-    sh.addColorStop(0, 'rgba(12,10,8,.30)');
-    sh.addColorStop(1, 'rgba(12,10,8,0)');
+  x.translate(cx,base); x.scale(w,h);
+  x.fillStyle='rgba(12,26,23,.21)';
+  x.beginPath(); x.ellipse(.14,0,1.08,.14,0,0,Math.PI*2); x.fill();
+  const face = (points, color) => {
     x.beginPath();
-    x.ellipse(p[0], p[1] + h * 0.21, w * 1.12, h * 0.26, 0, 0, Math.PI * 2);
-    x.fillStyle = sh;
-    x.fill();
+    points.forEach(([a,b],i)=>i ? x.lineTo(a,b) : x.moveTo(a,b));
+    x.closePath(); x.fillStyle=color; x.fill();
+  };
+  const top=[tip,-1], knee=[tip-.19,-.69], ledge=[-.47,-shoulder];
+  const ridge=[top,[tip+.07,-.79],[tip-.04,-.63],[.15,-.39],[.08,-.29],[.33,-.04]];
+  const shade=x.createLinearGradient(0,-1,0,.08);
+  shade.addColorStop(0,light); shade.addColorStop(.48,dark); shade.addColorStop(1,'rgba(32,50,40,.18)');
+  face([[-1,0],[-.68,-.31],ledge,knee,top,[tip+.22,-.75],[.49,-.6],
+    [.56,-.42-rand(3)*.13],[.72,-.28],[1,0],[.36,.06],[-.39,.04]],shade);
+  x.clip();
+  const sun=x.createLinearGradient(-.2,-.94,-.43,.04);
+  sun.addColorStop(0,'#f1e6c5'); sun.addColorStop(.52,light); sun.addColorStop(1,'rgba(164,152,104,.2)');
+  face([...ridge,[-1.2,.1],[-1.2,-1]],sun);
+  face([knee,[-.29,-.46],[-.72,-.04],[-.46,-.43]],'rgba(44,53,44,.34)');
+  face([ridge[2],[-.06,-.37],[-.45,-.02],ridge[3]],'rgba(43,51,40,.35)');
+  face([ridge[1],[.51,-.55],[.88,0],[.4,-.33]],'rgba(252,224,168,.19)');
+  face([ridge[3],[.42,-.29],[.56,0],ridge[5]],'rgba(19,38,35,.48)');
+  for (let i=0;i<8;i++) {
+    const a=rand(4+i)*1.32-.66, b=-.67+rand(i+12)*.44;
+    x.strokeStyle=i%3?'rgba(32,40,33,.28)':'rgba(247,227,179,.45)';
+    x.lineWidth=.018;
+    x.beginPath(); x.moveTo(a,b); x.lineTo(a*.98,b+.07); x.lineTo(a*1.3,b+.22); x.stroke();
+  }
+  if (snow) face([[-.7,-1.1],[.7,-1.1],[.52,-.61],[tip+.13,-.8],
+    [tip+.07,-.68],[tip,-.82],[tip-.24,-.64],[tip-.18,-.76],[-.52,-.54]],'#eff1dcda');
+  x.restore();
+}
 
-    /* 그늘면 */
-    const gs = x.createLinearGradient(p[0] - w, p[1] + h * 0.24, p[0], p[1] - h * 0.78);
-    gs.addColorStop(0, 'rgba(50,44,36,.88)');
-    gs.addColorStop(.55, 'rgba(76,68,54,.86)');
-    gs.addColorStop(1, 'rgba(104,95,76,.82)');
-    x.beginPath();
-    x.moveTo(p[0] - w, p[1] + h * 0.24);
-    x.lineTo(p[0], p[1] - h * 0.78);
-    x.lineTo(p[0] + w, p[1] + h * 0.24);
-    x.closePath();
-    x.fillStyle = gs;
-    x.fill();
-
-    /* 양지면 */
-    const gl = x.createLinearGradient(p[0], p[1] - h * 0.78, p[0] + w, p[1] + h * 0.24);
-    gl.addColorStop(0, 'rgba(198,190,166,.92)');
-    gl.addColorStop(.7, 'rgba(162,154,130,.88)');
-    gl.addColorStop(1, 'rgba(126,118,96,.84)');
-    x.beginPath();
-    x.moveTo(p[0] - w, p[1] + h * 0.24);
-    x.lineTo(p[0], p[1] - h * 0.78);
-    x.lineTo(p[0] + w * 0.12, p[1] + h * 0.24);
-    x.closePath();
-    x.fillStyle = gl;
-    x.fill();
-
-    /* 능선 — 빛을 받는 모서리 */
-    x.beginPath();
-    x.moveTo(p[0] - w * 0.64, p[1] + h * 0.16);
-    x.lineTo(p[0], p[1] - h * 0.78);
-    x.lineTo(p[0] + w * 0.58, p[1] + h * 0.18);
-    x.strokeStyle = 'rgba(248,242,222,.20)';
-    x.lineWidth = Math.max(0.6, rg.s * 0.085);
-    x.stroke();
-
-    /* 설선 */
-    if (snow) {
-      const gsn = x.createLinearGradient(p[0], p[1] - h * 0.78, p[0], p[1] - h * 0.34);
-      gsn.addColorStop(0, 'rgba(251,254,255,.95)');
-      gsn.addColorStop(1, 'rgba(220,231,238,.52)');
-      x.beginPath();
-      x.moveTo(p[0], p[1] - h * 0.78);
-      x.lineTo(p[0] - w * 0.30, p[1] - h * 0.34);
-      x.lineTo(p[0] - w * 0.06, p[1] - h * 0.44);
-      x.lineTo(p[0] + w * 0.11, p[1] - h * 0.36);
-      x.lineTo(p[0] + w * 0.30, p[1] - h * 0.34);
-      x.closePath();
-      x.fillStyle = gsn;
-      x.fill();
+// 수관을 여러 덩어리로 나누고, 뒤쪽 나무부터 겹쳐 심는다.
+function paintTree(x, cx, base, h, seed, kind) {
+  const pine=kind==='pine', tall=kind==='poplar';
+  x.save();
+  x.translate(cx,base); x.scale(h,h);
+  x.fillStyle='rgba(9,26,19,.36)';
+  x.beginPath(); x.ellipse(.15,-.01,.44,.115,-.14,0,Math.PI*2); x.fill();
+  x.fillStyle='#483d26'; x.fillRect(-.042,-.55,.084,.56);
+  x.fillStyle='#a48b57'; x.fillRect(-.04,-.4,.023,.37);
+  if (pine) {
+    for(let i=0;i<4;i++) {
+      const y=-.14-i*.18, w=.39-i*.063;
+      x.fillStyle=['#183e33','#285442','#3c6749','#577d52'][i];
+      x.beginPath(); x.moveTo(-w,y); x.lineTo(-w*.42,y-.21); x.lineTo(0,y-.41);
+      x.lineTo(w*.56,y-.16); x.lineTo(w,y); x.lineTo(w*.31,y-.035);
+      x.lineTo(w*.16,y+.04); x.lineTo(-w*.3,y-.02); x.closePath(); x.fill();
+      x.fillStyle='rgba(197,208,125,.44)';
+      x.beginPath(); x.moveTo(-w,y); x.lineTo(0,y-.41); x.lineTo(-.035,y-.11); x.fill();
     }
+  } else {
+    if (tall) x.scale(.58,1.16);
+    const warm=jitter(seed,2)>.66;
+    const foliage=x.createLinearGradient(-.2,-1,.13,-.16);
+    foliage.addColorStop(0,warm?'#c4bf62':'#8cb664');
+    foliage.addColorStop(.44,warm?'#758b3d':'#457c48');
+    foliage.addColorStop(1,'#163e30');
+    x.fillStyle=foliage;
+    for(let i=0;i<7;i++) {
+      const a=i*.898, r=.2+jitter(seed,i+9)*.084;
+      x.beginPath(); x.ellipse(Math.cos(a)*.21,-.56+Math.sin(a)*.19,r,r*.97,0,0,Math.PI*2); x.fill();
+    }
+    for(let i=0;i<12;i++) {
+      const a=jitter(seed,i+23)*.66-.38, b=-.78+jitter(seed,i+48)*.42;
+      x.fillStyle=i%3?'rgba(200,222,118,.32)':'rgba(7,48,32,.35)';
+      x.beginPath(); x.ellipse(a,b,.065,.036,-.5,0,Math.PI*2); x.fill();
+    }
+  }
+  x.restore();
+}
+
+function drawRangeGeo(x, rg, detail) {
+  const points=projPts(rg.pts), s=rg.s;
+  x.save();
+  x.lineJoin='round'; x.lineCap='round';
+  tracePath(x,points,false,.48);
+  x.strokeStyle='rgba(51,46,27,.12)'; x.lineWidth=s*3.4; x.stroke();
+  const peaks=[];
+  resample(points,s*1.68).forEach(([a,b],i)=>{
+    const seed=a*.37+b+i;
+    const h=s*(1.15+1.85*jitter(seed,1));
+    peaks.push([a,b+s*jitter(seed,2),h,seed]);
+    if(jitter(seed,4)>.27) peaks.push([a+s*(jitter(seed,5)*3-1.5),b+s*1.6,h*.54,seed+7]);
+  });
+  x.globalAlpha=.48+.42*detail;
+  for(const [a,b,h,seed] of peaks.sort((a,b)=>a[1]-b[1])) {
+    paintPeak(x,a,b,h*(.69+jitter(seed,6)*.39),h,seed,'#b6ac86','#515846',s>=7 && h>16);
   }
   x.restore();
 }
@@ -1567,17 +1583,16 @@ const TERRAIN_FILL = {
   forest:  '#3c5c3b'    // 강남·만주 삼림
 };
 
-/* 확대된 세계 전체 대신, 보이는 지형을 화면 픽셀에 직접 그려 캐시한다. */
-function buildTerrainLayer(camera) {
+function buildTerrainLayer(width, detail) {
   const W = MAP_WIDTH, H = MAP_HEIGHT, T = MAP_TERRAIN;
   const SERIF = '"Batang","바탕",serif';
   const c = document.createElement('canvas');
-  c.width = cvM.width;
-  c.height = cvM.height;
-  c.__view = { ...camera };
+  c.width = width;
+  c.height = Math.round(width*H/W);
+  c.__view = { scale:1, px:0, py:0 };
   const x = c.getContext('2d');
   const sx=c.width/W,sy=c.height/H;
-  x.setTransform(sx*camera.scale,0,0,sy*camera.scale,sx*camera.px,sy*camera.py);
+  x.setTransform(sx,0,0,sy,0,0);
 
   /* 바다 */
   const og = x.createLinearGradient(0, 0, W * 0.7, H);
@@ -1633,7 +1648,7 @@ function buildTerrainLayer(camera) {
   // shadowBlur는 캔버스 픽셀 단위이므로 확대해도 연안의 지리적 폭을 유지한다.
   traceLand();
   x.shadowColor = 'rgba(85,192,188,.76)';
-  x.shadowBlur = 32 * sx * camera.scale;
+  x.shadowBlur = 32 * sx;
   x.fillStyle = lg;
   x.fill();
   x.restore();
@@ -1666,13 +1681,18 @@ function buildTerrainLayer(camera) {
   }
   x.restore();
 
-  /* 세력 영토 — 지형 바탕 위, 호수·하천·산맥 아래에 채색한다. */
-  drawTerritories(x);
+  // 축소 시 세력색과 도로가 먼저 보이도록 지형 대비를 낮춘다.
   x.save();
   tracePath(x, coast, true, .35); x.clip();
-  shadeLand(x, W, H, .27);
-  drawLandscapeDetail(x, T);
+  shadeLand(x, W, H, .18+.1*detail);
+  drawLandscapeDetail(x, T, detail);
   x.restore();
+  x.save();
+  traceLand(); x.clip();
+  T.ranges.forEach(rg => drawRangeGeo(x, rg, detail));
+  x.restore();
+  // 산과 숲 위로 영토를 칠해 국경이 가려지지 않게 한다.
+  drawTerritories(x);
 
   /* 호수 */
   T.lakes.forEach(lk => {
@@ -1718,12 +1738,11 @@ function buildTerrainLayer(camera) {
   x.save();
   traceLand();
   x.strokeStyle = 'rgba(188,222,192,.62)'; x.lineWidth = 1.25; x.stroke();
-  // 섬까지 포함한 육지 경계로 강 끝과 산봉우리의 그림자도 잘라낸다.
   x.clip();
-  T.ranges.forEach(rg => drawRangeGeo(x, rg));
   T.rivers.forEach(rv => drawRiverGeo(x, rv));
 
   /* 지형 이름 */
+  x.globalAlpha=.45+.55*detail;
   T.rivers.forEach(rv => { if (rv.name) drawGeoLabel(x, rv.pts, rv.name, 'rgba(12,40,54,.62)', 10); });
   T.ranges.forEach(rg => { if (rg.name) drawGeoLabel(x, rg.pts, rg.name, 'rgba(38,32,22,.62)', 9.5); });
   T.lakes.forEach(lk => {
@@ -1753,27 +1772,73 @@ function buildTerrainLayer(camera) {
   return c;
 }
 
-// 지형 레이어에만 그린다. 확대·이동 완료 후 새 해상도에서 다시 선명하게 그린다.
-function drawLandscapeDetail(x, terrain) {
+// 경작지의 논둑과 밭고랑은 같은 곡선을 따라간다.
+function paintFields(x, size, seed, surface) {
+  const wet=surface==='paddy', bend=surface==='terraces' ? .38 : .1;
+  const colors=wet ? ['#9fab63','#568b69','#b5b762','#80afa0'] : ['#ae9849','#c5b052','#8f9c4f','#d6b666'];
+  x.save(); x.scale(size,size);
+  for(let row=-2;row<=2;row++) {
+    const y=row*.43, split=jitter(seed,row+41)*.48-.24;
+    for(let col=-1;col<=1;col++) {
+      const a=split+col*.69, b=a+.66;
+      const arc=(v,t)=>y+v+bend*t*t+t*.11;
+      const edge=(v,p,q)=>x.quadraticCurveTo((p+q)/2,y+v+bend*p*q+.055*(p+q),q,arc(v,q));
+      x.beginPath(); x.moveTo(a,arc(0,a)); edge(0,a,b); x.lineTo(b,arc(.4,b)); edge(.4,b,a); x.closePath();
+      x.fillStyle=colors[Math.floor(jitter(seed+row,col+36)*4)]; x.fill();
+      x.strokeStyle='rgba(46,64,29,.72)'; x.lineWidth=.023; x.stroke();
+      x.strokeStyle=wet?'#d9edb2aa':'#f5d584aa'; x.lineWidth=.012;
+      x.beginPath();
+      for(let j=0;j<6;j++) {
+        const v=.023+j*.065;
+        x.moveTo(a,arc(v,a)); edge(v,a,b);
+      }
+      x.stroke();
+    }
+  }
+  x.restore();
+}
+
+function drawLandscapeDetail(x, terrain, detail) {
   terrain.regions.forEach((region,ri)=>{
     const P=projPts(region.pts), xs=P.map(p=>p[0]),ys=P.map(p=>p[1]);
     const left=Math.min(...xs),right=Math.max(...xs),top=Math.min(...ys),bottom=Math.max(...ys);
-    x.save();tracePath(x,P,true,.3);x.clip();
-    for(let gy=top;gy<bottom;gy+=12) for(let gx=left;gx<right;gx+=15) {
-      const n=jitter(gx*1.7+gy*.31,ri+14), px=gx+n*14,py=gy+jitter(gx+gy,3)*12;
-      if (jitter(gx-gy*.32,ri+1)<.32) continue;
-      if(region.kind==='forest') {
-        x.fillStyle='rgba(24,53,34,.25)';x.beginPath();x.ellipse(px+2,py+2,5,2,0,0,7);x.fill();
-        x.fillStyle=n>.5?'rgba(100,137,77,.34)':'rgba(37,76,47,.4)';
-        x.beginPath();x.moveTo(px,py-5-n*3);x.lineTo(px+4,py+1);x.lineTo(px-4,py+1);x.closePath();x.fill();
-      } else if(region.kind==='plain' || region.kind==='basin') {
-        if(n<.22) continue;
-        x.strokeStyle=n>.65?'rgba(226,205,133,.20)':'rgba(39,72,45,.21)';x.lineWidth=.7;
-        for(let k=0;k<3;k++){x.beginPath();x.moveTo(px-5-n*3,py-1+k*1.5);x.bezierCurveTo(px-2,py-3+k*1.5,px+3,py-2+k*1.5,px+5+n*3,py+.3+k*1.5);x.stroke();}
+    x.save();
+    const forest=region.kind==='forest', farm=region.kind==='plain'||region.kind==='basin';
+    const step=forest?32:46, trees=[];
+    for(let gy=top;gy<bottom;gy+=step*.78) for(let gx=left;gx<right;gx+=step) {
+      const seed=gx*1.7+gy*.31+ri, n=jitter(seed,14);
+      if(n<.27) continue;
+      const px=gx+n*step, py=gy+jitter(seed,3)*step;
+      if(!BattleTerrain.inside(px,py,P)) continue;
+      if(forest) {
+        for(let i=0;i<13;i++) {
+          const a=i*2.4, r=6*Math.sqrt(i);
+          trees.push([px+Math.cos(a)*r,py+Math.sin(a)*r*.65,7+8*jitter(seed,i+32),seed+i]);
+        }
+      } else if(farm) {
+        x.save(); x.translate(px,py); x.rotate((n-.62)*.92);
+        x.globalAlpha=.28+.25*detail; paintFields(x,9+8*n,seed,py>500?'paddy':'wheat'); x.restore();
       } else {
-        x.strokeStyle=region.kind==='desert'?'rgba(239,213,153,.24)':'rgba(225,211,173,.17)';x.lineWidth=.8;
-        for(let k=0;k<3;k++){x.beginPath();x.moveTo(px-7,py+k*2);x.quadraticCurveTo(px,py-5-n*5+k*2,px+8,py-1+k*2);x.stroke();}
+        x.globalAlpha=.58+.42*detail;
+        const w=13+n*22, rise=6+9*jitter(seed,5);
+        for(let i=0;i<3;i++) {
+          const y=py+i*3;
+          x.beginPath(); x.moveTo(px-w,y);
+          x.bezierCurveTo(px-w*.38,y+rise*.3,px+w*.08,y-rise,px+w,y-rise*.25);
+          if(!i) {
+            const shade=x.createLinearGradient(px,py-rise*.5,px,py+3);
+            shade.addColorStop(0,'rgba(242,208,140,.26)');
+            shade.addColorStop(1,'rgba(133,93,43,0)');
+            x.fillStyle=shade; x.fill();
+          }
+          x.strokeStyle=i?'rgba(70,47,22,.13)':'rgba(254,227,166,.22)';
+          x.lineWidth=i ? .8 : 1.35; x.stroke();
+        }
       }
+    }
+    x.globalAlpha=.38+.44*detail;
+    for(const [a,b,h,seed] of trees.sort((a,b)=>a[1]-b[1])) {
+      paintTree(x,a,b,h,seed,b<240||jitter(seed,8)>.72?'pine':'grove');
     }
     x.restore();
   });
@@ -1800,7 +1865,7 @@ const VIEW_MIN = 1, VIEW_MAX = 4;
 const ZOOM_TAU = 90;                            // 수렴 시간(ms) — 작을수록 빠릿, 클수록 미끄럽다
 const ZOOM_EPS = 4e-4;                          // 배율 수렴 판정 폭 — 단계가 촘촘해도 튀지 않게
 let zoomRaf = 0, zoomPrev = 0, zooming = false;
-let dragState = null;
+let dragFrame = 0;
 
 function viewClamp() {
   const W = MAP_WIDTH, H = MAP_HEIGHT, s = view.scale;
@@ -1874,9 +1939,12 @@ function zoomStep(ts) {
     drawMap();
     return;
   }
-  view.scale *= Math.pow(ds, k);                  // 기하 보간 — 체감 속도가 일정하다
-  view.px += dx * k;
-  view.py += dy * k;
+  // 배율과 이동량에 같은 보간 비율을 써서 커서 아래의 지점을 고정한다.
+  const nextScale = view.scale * Math.pow(ds, k);
+  const progress = ds === 1 ? k : (nextScale - view.scale) / (viewGoal.scale - view.scale);
+  view.scale = nextScale;
+  view.px += dx * progress;
+  view.py += dy * progress;
   drawMap();
   zoomRaf = requestAnimationFrame(zoomStep);
 }
@@ -2267,7 +2335,8 @@ function playAttackIntro(ctx, next, intercept = false) {
   if (!from || !to) { next(); return; }
   stopAttackIntro();
   stopZoomAnim();
-  dragState = null; hover = null;
+  if (dragFrame) cancelAnimationFrame(dragFrame);
+  dragFrame = 0; hover = null;
   // 모바일의 도시·명령/전황 기록 탭에서도 지도 위의 진군 연출을 볼 수 있게 한다.
   mobilePanel('map');
   // 확대 지도의 화면 밖에서 시작되는 공격도 출발지와 목적지를 함께 보여 준다.
@@ -2463,29 +2532,26 @@ function drawMap() {
     const city = G.cities[c[0]], owner = city && city.owner;
     return owner + ':' + (G.factions[owner] || {}).color;
   }).join('|');
-  if (ownership !== terrainOwnership) {
-    terrainOwnership = ownership;
-    terrainCache.clear();
-    terrainLayer = null; terrainBaseLayer = null;
+  // 두 배율의 지형을 같은 세계 좌표로 보관한다. 최대 약 29 MiB로 제한한다.
+  const baseWidth = Math.min(cvM.width, 1536);
+  const detailWidth = Math.min(cvM.width * VIEW_MAX, 2560);
+  const key = baseWidth + ':' + detailWidth + ':' + ownership;
+  if (terrainKey !== key) {
+    terrainBaseLayer = buildTerrainLayer(baseWidth, 0);
+    terrainDetailLayer = buildTerrainLayer(detailWidth, 1);
+    terrainKey = key;
   }
 
-  /* 확대·드래그가 끝나면 현재 영역을 화면 해상도로 다시 그린다.
-     이동 중 새로 드러난 영역은 전체 지도 캐시로 채워 빈 틈을 막는다. */
-  const tsize=cvM.width+'x'+cvM.height;
-  const baseView={scale:1,px:0,py:0},baseKey=tsize+'@1:0:0';
-  if (!terrainBaseLayer || terrainBaseLayer.__size!==tsize) terrainBaseLayer=terrainFor(baseKey,baseView,tsize);
-  const tkey=tsize+'@'+sc+':'+view.px+':'+view.py;
-  let layer = tkey===baseKey?terrainBaseLayer:terrainCache.get(tkey);
-  if (!layer) {
-    if ((zooming || dragState) && terrainLayer && terrainLayer.__size === tsize) layer = terrainLayer;
-    else layer = terrainFor(tkey, view, tsize);
-  }
-  terrainLayer = layer;
-
+  // 이동 도중에도 같은 배율은 항상 같은 명암을 갖는다. 양 끝에서 변화율을 0으로 낮춘다.
+  const t = cl((sc - 1) / 1.6, 0, 1);
+  const blend = t*t*(3-2*t);
   x.setTransform(1, 0, 0, 1, 0, 0);
-  x.clearRect(0, 0, cvM.width, cvM.height);
-  paintViewportRaster(x,terrainBaseLayer,view,W,H,cvM.width,cvM.height);
-  if (terrainLayer!==terrainBaseLayer) paintViewportRaster(x,terrainLayer,view,W,H,cvM.width,cvM.height);
+  if (blend < 1) paintViewportRaster(x,terrainBaseLayer,view,W,H,cvM.width,cvM.height);
+  if (blend > 0) {
+    x.globalAlpha = blend;
+    paintViewportRaster(x,terrainDetailLayer,view,W,H,cvM.width,cvM.height);
+    x.globalAlpha = 1;
+  }
 
   /* ── 지도 본체 (월드 좌표) ── */
   x.setTransform(sx*sc, 0, 0, sy*sc, sx*view.px, sy*view.py);

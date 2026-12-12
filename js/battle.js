@@ -15,22 +15,73 @@ const Battle = (function () {
   let navigation = null, canvasObserver = null;
   let fittedViewport = '';
 
-  function setCamera(next) {
-    Object.assign(camera, next);
-    camera.scale = cl(camera.scale, 1, 4);
-    camera.px = cl(camera.px, COLS * TILE * (1 - camera.scale), 0);
-    camera.py = cl(camera.py, ROWS * TILE * (1 - camera.scale), 0);
-    const label = $('bZoomLabel');
-    if (label) label.textContent = '×' + camera.scale.toFixed(2);
-    hideUnitTooltip();
+  // 휠·버튼은 목표 배율에 누적하고, 핀치·드래그는 손가락 위치를 그대로 따른다.
+  let zoomTarget = null, cameraFrame = null, lastZoomTime = 0;
+
+  function stopCamera() {
+    if (cameraFrame !== null) cancelAnimationFrame(cameraFrame);
+    cameraFrame = zoomTarget = null;
+    lastZoomTime = 0;
+  }
+
+  function clampCamera(view) {
+    view.scale = cl(view.scale, 1, 4);
+    view.px = cl(view.px, COLS * TILE * (1 - view.scale), 0);
+    view.py = cl(view.py, ROWS * TILE * (1 - view.scale), 0);
+    return view;
+  }
+
+  function drawCamera() {
     draw();
+    const label = $('bZoomLabel'), value = '×' + camera.scale.toFixed(2);
+    if (label && label.textContent !== value) label.textContent = value;
   }
-  function zoomBy(factor) {
-    const scale = cl(camera.scale * factor, 1, 4), ratio = scale / camera.scale;
-    setCamera({ scale, px: COLS * TILE / 2 - (COLS * TILE / 2 - camera.px) * ratio,
-      py: ROWS * TILE / 2 - (ROWS * TILE / 2 - camera.py) * ratio });
+
+  function cameraTick(time) {
+    cameraFrame = null;
+    if (zoomTarget) {
+      const dt = lastZoomTime ? time - lastZoomTime : 16;
+      lastZoomTime = time;
+      const step = 1 - Math.exp(-dt / 60);
+      for (const key of ['scale', 'px', 'py']) camera[key] += (zoomTarget[key] - camera[key]) * step;
+      const error = Math.max(Math.abs(zoomTarget.scale-camera.scale)*COLS*TILE,
+        Math.abs(zoomTarget.px-camera.px), Math.abs(zoomTarget.py-camera.py));
+      if (error < .5) {
+        Object.assign(camera, zoomTarget);
+        zoomTarget = null;
+        lastZoomTime = 0;
+      } else cameraFrame = requestAnimationFrame(cameraTick);
+    }
+    drawCamera();
   }
-  function zoomReset() { setCamera({ scale: 1, px: 0, py: 0 }); }
+
+  function scheduleCamera() {
+    if (cameraFrame !== null) return;
+    hideUnitTooltip();
+    if (typeof requestAnimationFrame === 'function') cameraFrame = requestAnimationFrame(cameraTick);
+    else {
+      if (zoomTarget) Object.assign(camera, zoomTarget);
+      zoomTarget = null;
+      drawCamera();
+    }
+  }
+
+  function setCamera(next) {
+    if (zoomTarget) stopCamera();
+    clampCamera(Object.assign(camera, next));
+    scheduleCamera();
+  }
+
+  function zoomAt(factor, ax, ay) {
+    if (navigation && navigation.active) return;
+    const from = zoomTarget || camera;
+    const scale = cl(from.scale * factor, 1, 4), ratio = scale / from.scale;
+    if (scale === from.scale) return;
+    zoomTarget = clampCamera({ scale, px: ax - (ax - from.px) * ratio, py: ay - (ay - from.py) * ratio });
+    scheduleCamera();
+  }
+  function zoomBy(factor) { zoomAt(factor, COLS*TILE/2, ROWS*TILE/2); }
+  function zoomReset() { zoomBy(1 / (zoomTarget || camera).scale); }
   function boardPoint(e) {
     const r = cv.getBoundingClientRect();
     return { x: ((e.clientX - r.left) / r.width * COLS * TILE - camera.px) / camera.scale / TILE,
@@ -65,6 +116,7 @@ const Battle = (function () {
 
   /* ── 전투 개시 ─────────────────────────────────────── */
   function start(opts) {
+    stopCamera();
     Object.assign(camera, { scale: 1, px: 0, py: 0 });
     B = {
       opts, cityDef: opts.siege && opts.city ? (opts.city.def ?? 50) : 0,
@@ -281,7 +333,8 @@ const Battle = (function () {
     navigation = bindCanvasNavigation(cv, {
       size: () => ({ width: COLS * TILE, height: ROWS * TILE, maxScale: 4 }),
       read: () => camera, write: setCamera,
-      begin: hideUnitTooltip, end: () => draw()
+      begin: () => { stopCamera(); hideUnitTooltip(); },
+      end: scheduleCamera
     });
     const touches = new Set();
     let press = null, pressTimer = null, longPressed = false;
@@ -324,9 +377,11 @@ const Battle = (function () {
     cv.addEventListener('pointermove', e => { if (!navigation.active && e.pointerType !== 'touch') inspectTerrain(e); });
     cv.addEventListener('wheel', e => {
       e.preventDefault();
-      const p = boardPoint(e), scale = cl(camera.scale * Math.exp(-e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 100 : 1) * .0012), 1, 4);
-      const ax = p.x * TILE * camera.scale + camera.px, ay = p.y * TILE * camera.scale + camera.py;
-      setCamera({ scale, px: ax - p.x * TILE * scale, py: ay - p.y * TILE * scale });
+      const r = cv.getBoundingClientRect();
+      if (!r.width || !r.height) return;
+      const delta = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 100 : 1);
+      zoomAt(Math.exp(-delta * .0012), (e.clientX-r.left)/r.width*COLS*TILE,
+        (e.clientY-r.top)/r.height*ROWS*TILE);
     }, { passive: false });
     cv.addEventListener('pointerleave', e => {
       if (e.pointerType === 'touch') return;
@@ -437,8 +492,11 @@ const Battle = (function () {
     // 정사각 타일 기준 크기
     const previousTile = TILE;
     TILE = Math.max(24, Math.floor(Math.min(availW / COLS, availH / ROWS)));
-    camera.px *= TILE / previousTile;
-    camera.py *= TILE / previousTile;
+    for (const view of [camera, zoomTarget]) {
+      if (!view) continue;
+      view.px *= TILE / previousTile;
+      view.py *= TILE / previousTile;
+    }
     const bw = COLS * TILE, bh = ROWS * TILE;
     // Preserve square cells and geographic proportions at every viewport size.
     const sx = Math.min(availW / bw, availH / bh), sy = sx;
@@ -453,6 +511,7 @@ const Battle = (function () {
 
   let releaseMinimapDrag = null, cancelUnitLongPress = null;
   function destroyUI() {
+    stopCamera();
     if (cancelUnitLongPress) cancelUnitLongPress();
     cancelUnitLongPress = null;
     if (releaseMinimapDrag) releaseMinimapDrag();
@@ -2634,8 +2693,9 @@ const Battle = (function () {
       x.fillStyle = color(u.side);x.fill();x.strokeStyle = '#0a1514';x.lineWidth = 1;x.stroke();
     });
     const friendly = $('bMiniFriendly'),hostile = $('bMiniHostile');
-    if (friendly) friendly.textContent = String(units.filter(u => u.side === friend).length);
-    if (hostile) hostile.textContent = String(units.filter(u => u.side !== friend).length);
+    const count = units.filter(u => u.side === friend).length;
+    if (friendly && friendly.textContent !== String(count)) friendly.textContent = String(count);
+    if (hostile && hostile.textContent !== String(units.length-count)) hostile.textContent = String(units.length-count);
   }
 
   // 화면 좌표로 그려 전장 확대·고해상도에서도 피해 글자 크기를 일정하게 유지한다.
@@ -2784,11 +2844,16 @@ const Battle = (function () {
       B.backdrop=B.backdropBase; B.backdropKey=key;
     }
     const old=B.backdrop.__view;
-    if (!(navigation && navigation.active) && (old.scale!==camera.scale || old.px!==camera.px || old.py!==camera.py)) {
+    if (!zoomTarget && !(navigation && navigation.active) && (old.scale!==camera.scale || old.px!==camera.px || old.py!==camera.py)) {
       B.backdrop=camera.scale===1?B.backdropBase:rasterize(camera);
     }
-    paintViewportRaster(ctx,B.backdropBase,camera,W,H,cv.width,cv.height);
-    if (B.backdrop!==B.backdropBase) paintViewportRaster(ctx,B.backdrop,camera,W,H,cv.width,cv.height);
+    // 이전 확대 영역 밖이 드러나는 경우에만 전체 배경을 먼저 채운다.
+    const source = B.backdrop.__view, ratio = camera.scale/source.scale;
+    const left = camera.px-source.px*ratio, top = camera.py-source.py*ratio;
+    if (B.backdrop!==B.backdropBase && (left>0 || top>0 || left+W*ratio<W || top+H*ratio<H)) {
+      paintViewportRaster(ctx,B.backdropBase,camera,W,H,cv.width,cv.height);
+    }
+    paintViewportRaster(ctx,B.backdrop,camera,W,H,cv.width,cv.height);
   }
   function geoPath(pts) {
     ctx.beginPath();
@@ -2832,7 +2897,7 @@ const Battle = (function () {
     const g=B.geo, bodies=g.rivers.concat(g.lakes);
     if(!bodies.length) return;
     // Fill all bodies first so confluences have no seam across the channel.
-    bodies.forEach(r=>{geoPath(r.polygon);ctx.fillStyle='#293d34';ctx.fill();ctx.strokeStyle='rgba(25,37,29,.65)';ctx.lineWidth=TILE*.13;ctx.lineJoin='round';ctx.stroke();});
+    bodies.forEach(r=>{geoPath(r.polygon);ctx.fillStyle='#293d34';ctx.fill();ctx.strokeStyle='rgba(172,155,105,.75)';ctx.lineWidth=TILE*.09;ctx.lineJoin='round';ctx.stroke();});
     bodies.forEach(r=>{geoPath(r.polygon);ctx.fillStyle=lg(0,0,W,H,[[0,'#608b8a'],[.5,g.palette.water],[1,'#254d59']]);ctx.fill();});
     ctx.save();
     ctx.beginPath();
@@ -2847,19 +2912,39 @@ const Battle = (function () {
         pen=true;
       });
     };
+    // 얕은 물빛은 물가에서 안쪽으로 부드럽게 사라진다.
+    ctx.save();
+    ctx.shadowColor='#8ddaba';
+    ctx.shadowBlur=TILE*.17*DPR*camera.scale;
+    ctx.lineWidth=TILE*.05; ctx.strokeStyle='#9dc2a1';
+    for(const body of bodies) {
+      shoreLine(body.polygon.concat([body.polygon[0]]),body); ctx.stroke();
+    }
+    ctx.restore();
     // Banks follow the flowing centerline, never the outline of individual squares.
     g.rivers.forEach(r=>{
-      [r.left,r.right].forEach(bank=>{shoreLine(bank,r);ctx.strokeStyle='rgba(195,206,164,.42)';ctx.lineWidth=TILE*.085;ctx.stroke();
-        shoreLine(bank,r);ctx.strokeStyle='rgba(205,230,215,.38)';ctx.lineWidth=Math.max(.8,TILE*.018);ctx.stroke();});
-      for (const width of [.72,.49,.28]) {
-        shoreLine(r.pts,r);ctx.strokeStyle='rgba(9,61,80,.12)';ctx.lineWidth=r.w*TILE*width;ctx.stroke();
-      }
-      for(let i=3;i<r.pts.length-3;i+=3) {
+      [r.left,r.right].forEach((bank,side)=>{
+        // 모래톱과 자갈이 드문드문 이어지도록 양안에 서로 다른 간격을 준다.
+        for(let i=1;i<bank.length-1;i++) {
+          const [a,b]=bank[i], n=hash2(i,side,g.seed);
+          if(n<.38 || bodies.some(other=>other!==r&&BattleTerrain.inside(a,b,other.polygon))) continue;
+          for(let j=0;j<4;j++) {
+            const u=hash2(i,j,g.seed+side), v=hash2(j,i,g.seed+side);
+            const cx=(a+(u-.5)*.21)*TILE, cy=(b+(v-.5)*.21)*TILE;
+            const size=(.012+.036*n*u)*TILE;
+            ctx.fillStyle=v>.6?'#eee1b9ba':'#526b59c9';
+            ctx.beginPath(); ctx.ellipse(cx,cy,size,size*.62,n,0,Math.PI*2); ctx.fill();
+          }
+        }
+      });
+      for(let i=3;i<r.pts.length-3;i++) {
         const a=r.pts[i-2], b=r.pts[i+2], p=r.pts[i], dx=b[0]-a[0], dy=b[1]-a[1], len=Math.hypot(dx,dy)||1;
-        const off=(hash2(i,g.seed,2)-.5)*r.w*.55, nx=-dy/len*off, ny=dx/len*off;
-        ctx.strokeStyle='rgba(193,241,231,.4)';ctx.lineWidth=Math.max(.7,TILE*.013);
-        ctx.beginPath();ctx.moveTo((p[0]+nx-dx/len*.2)*TILE,(p[1]+ny-dy/len*.2)*TILE);
-        ctx.lineTo((p[0]+nx+dx/len*.25)*TILE,(p[1]+ny+dy/len*.25)*TILE);ctx.stroke();
+        const off=(hash2(i,g.seed,2)-.5)*r.w*.83, nx=-dy/len*off, ny=dx/len*off;
+        const length=.03+.16*hash2(i,4,g.seed);
+        ctx.strokeStyle=i%3?'rgba(193,241,231,.25)':'rgba(201,251,225,.44)';ctx.lineWidth=Math.max(.7,TILE*.012);
+        ctx.beginPath();ctx.moveTo((p[0]+nx-dx/len*length)*TILE,(p[1]+ny-dy/len*length)*TILE);
+        ctx.quadraticCurveTo((p[0]+nx)*TILE,(p[1]+ny-.027)*TILE,
+          (p[0]+nx+dx/len*length)*TILE,(p[1]+ny+dy/len*length)*TILE);ctx.stroke();
       }
     });
     g.lakes.forEach(l=>{
@@ -2914,13 +2999,20 @@ const Battle = (function () {
         for(let i=0;i<8;i++){const a=hash2(x+i,y,9)*TILE*.8-TILE*.4,b=hash2(x,y+i,6)*TILE*.65-TILE*.3;ctx.beginPath();ctx.moveTo(a,b);ctx.lineTo(a+TILE*.025,b-TILE*(style.surface==='reeds'?.18:.06));ctx.stroke();}
       }
       // 작은 농가 군락. 도시마다 다른 위치, 남방 기와·북방 토벽을 구분한다.
-      if(n>.88 && x>1 && x<11) {
-        const s=TILE*.21;
+      if(n>.88 && x>1 && x<11 && !g.rivers.concat(g.lakes).some(body =>
+        body.polygon.some(([a,b])=>Math.abs(a-x-.5)<.68 && Math.abs(b-y-.5)<.63))) {
+        const s=TILE*.235;
         for(let i=0;i<2+(g.scale.rank===3?1:0);i++) {
           const bx=(i-1)*s, by=(i%2)*s*.7;
-          ctx.fillStyle=style.wall==='earth'?'#a38c65':'#a8afa0';ctx.fillRect(bx,by,s*.7,s*.55);
-          ctx.fillStyle=style.wall==='earth'?'#62533b':'#394c4b';ctx.beginPath();ctx.moveTo(bx-s*.1,by);ctx.lineTo(bx+s*.35,by-s*.35);ctx.lineTo(bx+s*.85,by);ctx.closePath();ctx.fill();
-          ctx.fillStyle='#374336';ctx.fillRect(bx+s*.25,by+s*.2,s*.15,s*.35);
+          ctx.fillStyle='rgba(26,32,23,.36)';
+          ctx.beginPath(); ctx.ellipse(bx+s*.55,by+s*.5,s*.64,s*.23,.1,0,Math.PI*2); ctx.fill();
+          ctx.fillStyle=style.wall==='earth'?'#c7a668':'#d2c8a3'; ctx.fillRect(bx,by,s*.78,s*.51);
+          ctx.fillStyle='#635d49'; ctx.fillRect(bx+s*.57,by,s*.21,s*.51);
+          ctx.fillStyle='#33372d'; ctx.fillRect(bx+s*.19,by+s*.19,s*.15,s*.32);
+          ctx.fillStyle=style.wall==='earth'?'#825436':'#344548';
+          ctx.beginPath(); ctx.moveTo(bx-s*.15,by+s*.09); ctx.lineTo(bx+s*.14,by-s*.27);
+          ctx.lineTo(bx+s*.62,by-s*.27); ctx.lineTo(bx+s*.94,by+s*.09); ctx.closePath(); ctx.fill();
+          ctx.fillStyle='#a3a18a'; ctx.fillRect(bx+s*.09,by-s*.3,s*.56,s*.06);
         }
       }
       ctx.restore();
@@ -2928,30 +3020,16 @@ const Battle = (function () {
   }
 
   function drawCultivatedGround() {
-    const g=B.geo, wet=g.style.surface==='paddy', terrace=g.style.surface==='terraces';
-    g.fields.forEach(f=>{
-      const outline=()=>{
-        const P=f.pts, last=P[P.length-1],first=P[0];
-        ctx.beginPath();ctx.moveTo((last[0]+first[0])*.5*TILE,(last[1]+first[1])*.5*TILE);
-        P.forEach((p,i)=>{const q=P[(i+1)%P.length];ctx.quadraticCurveTo(p[0]*TILE,p[1]*TILE,(p[0]+q[0])*.5*TILE,(p[1]+q[1])*.5*TILE);});ctx.closePath();
-      };
-      ctx.save();outline();
-      const color=lg((f.x-1)*TILE,(f.y-1)*TILE,(f.x+1)*TILE,(f.y+1)*TILE,wet?
-        [[0,'rgba(139,169,133,.12)'],[.45,'rgba(120,164,144,.28)'],[1,'rgba(81,125,99,.08)']]:
-        [[0,'rgba(204,181,108,.08)'],[.5,'rgba(180,163,92,.23)'],[1,'rgba(161,154,94,.06)']]);
-      ctx.fillStyle=color;ctx.fill();
-      ctx.strokeStyle=wet?'rgba(185,192,140,.26)':'rgba(155,155,104,.16)';ctx.lineWidth=TILE*.022;ctx.stroke();
-      ctx.clip();ctx.translate(f.x*TILE,f.y*TILE);ctx.rotate(f.angle);
-      // 얇은 논둑과 작물 줄만 남기고 네모 테두리·판 모양 그림자를 없앤다.
-      for(let k=-10;k<=10;k++) {
-        const y=k*TILE*.14, bend=TILE*(terrace?.38:.1),off=Math.sin(k*.45+f.seed)*TILE*.06;
-        ctx.beginPath();ctx.moveTo(-TILE*2,y+off);
-        ctx.bezierCurveTo(-TILE*.65,y-bend,TILE*.65,y-bend*.6,TILE*2,y+off*.5);
-        ctx.strokeStyle=k%3===0?(wet?'rgba(203,204,151,.40)':'rgba(207,188,123,.30)'):(wet?'rgba(72,113,75,.35)':'rgba(89,109,59,.27)');
-        ctx.lineWidth=Math.max(.65,TILE*(k%3===0?.018:.011));ctx.stroke();
-      }
+    const g=B.geo;
+    for (const f of g.fields) {
+      ctx.save();
+      geoPath(f.pts);
+      ctx.clip();
+      ctx.translate(f.x*TILE,f.y*TILE); ctx.rotate(f.angle);
+      ctx.globalAlpha=g.style.surface==='orchard' ? .23 : .41;
+      paintFields(ctx,TILE*1.06,f.seed+g.seed,g.style.surface);
       ctx.restore();
-    });
+    }
   }
 
   function drawRiverNames() {
@@ -2968,96 +3046,49 @@ const Battle = (function () {
 
   function drawTree(px, py, s) {
     const kind=B.geo.style.tree;
-    if(kind==='pine' || kind==='poplar' || kind==='bamboo' || kind==='willow') {
+    if(kind==='bamboo' || kind==='willow') {
       ctx.fillStyle='rgba(5,24,19,.23)';ctx.beginPath();ctx.ellipse(px+s*.2,py+s*.6,s*.65,s*.2,0,0,Math.PI*2);ctx.fill();
       ctx.strokeStyle='#73634b';ctx.lineWidth=Math.max(1,s*.12);ctx.beginPath();ctx.moveTo(px,py+s*.6);ctx.lineTo(px,py-s*.7);ctx.stroke();
-      if(kind==='pine') {
-        for(let i=0;i<3;i++){const h=py-s*(.95-i*.34),w=s*(.35+i*.17);ctx.fillStyle=['#64826d','#446b59','#305744'][i];ctx.beginPath();ctx.moveTo(px,h);ctx.lineTo(px+w,h+s*.58);ctx.lineTo(px-w,h+s*.58);ctx.closePath();ctx.fill();}
-      } else if(kind==='bamboo') {
+      if(kind==='bamboo') {
         for(let i=-1;i<=1;i++){ctx.strokeStyle='#8d9d61';ctx.lineWidth=Math.max(1,s*.07);ctx.beginPath();ctx.moveTo(px+i*s*.2,py+s*.6);ctx.lineTo(px+i*s*.14,py-s*.9);ctx.stroke();
           for(let j=0;j<4;j++){const yy=py-s*.7+j*s*.26;ctx.strokeStyle=j%2?'#76915c':'#3d7050';ctx.beginPath();ctx.moveTo(px+i*s*.15,yy);ctx.lineTo(px+(i*s*.15)+(j%2?1:-1)*s*.45,yy-s*.2);ctx.stroke();}}
       } else {
-        ctx.fillStyle=kind==='poplar'?'#879561':'#618868';ctx.beginPath();ctx.ellipse(px,py-s*.22,s*(kind==='poplar'?.38:.8),s*(kind==='poplar'?1:.6),0,0,Math.PI*2);ctx.fill();
+        ctx.fillStyle='#618868';ctx.beginPath();ctx.ellipse(px,py-s*.22,s*.8,s*.6,0,0,Math.PI*2);ctx.fill();
         ctx.strokeStyle='rgba(34,68,40,.45)';ctx.lineWidth=s*.06;
-        for(let i=-2;i<=2;i++){ctx.beginPath();ctx.moveTo(px+i*s*.18,py-s*.45);ctx.quadraticCurveTo(px+i*s*.28,py,px+i*s*.23,py+s*(kind==='willow'?.55:.12));ctx.stroke();}
+        for(let i=-2;i<=2;i++){ctx.beginPath();ctx.moveTo(px+i*s*.18,py-s*.45);ctx.quadraticCurveTo(px+i*s*.28,py,px+i*s*.23,py+s*.55);ctx.stroke();}
       }
       return;
     }
-    /* 그림자 · 줄기 */
-    ctx.fillStyle = 'rgba(0,0,0,.32)';
-    ctx.beginPath(); ctx.ellipse(px + s * 0.2, py + s * 0.76, s * 0.72, s * 0.26, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#4a3a26';
-    ctx.fillRect(px - s * 0.08, py + s * 0.1, s * 0.16, s * 0.64);
-    ctx.fillStyle = 'rgba(0,0,0,.22)';
-    ctx.fillRect(px + s * 0.02, py + s * 0.1, s * 0.06, s * 0.64);
-    /* 비대칭 수관과 면 단위 명암 — 같은 원을 층층이 쌓는 나무를 피한다. */
-    const n=hash2(px/TILE,py/TILE,B.geo.seed), crown=[];
-    for(let i=0;i<9;i++) {
-      const a=i/9*Math.PI*2, r=s*(.48+hash2(i,n,3.1)*.16);
-      crown.push([px+Math.cos(a)*r,py-s*.23+Math.sin(a)*r*.95]);
-    }
-    const crownPath=()=>{ctx.beginPath();crown.forEach((p,i)=>{if(i)ctx.lineTo(p[0],p[1]);else ctx.moveTo(p[0],p[1]);});ctx.closePath();};
-    crownPath();ctx.fillStyle=lg(px-s*.5,py-s*.8,px+s*.4,py+s*.4,[[0,'#69875a'],[.45,'#3c6845'],[1,'#244937']]);ctx.fill();
-    ctx.save();crownPath();ctx.clip();
-    ctx.beginPath();ctx.moveTo(px-s*.7,py-s*.23);ctx.lineTo(px+s*.1,py-s*.06);ctx.lineTo(px+s*.5,py+s*.45);ctx.lineTo(px-s*.7,py+s*.45);ctx.closePath();
-    ctx.fillStyle='rgba(20,52,35,.25)';ctx.fill();ctx.restore();
+    paintTree(ctx,px,py+s*.7,s*1.62,hash2(px/TILE,py/TILE,B.geo.seed),kind);
   }
+
   function drawForest(px, py, x, y) {
-    const count=3+Math.floor(hash2(x,y,B.geo.seed)*3);
-    for (let i = 0; i < count; i++) {
-      const hx = hash2(x * 3 + i, y * 5, B.geo.seed), hy = hash2(x * 7, y * 3 + i, B.geo.seed+1);
-      drawTree(px + TILE * (0.24 + hx * 0.52), py + TILE * (0.28 + hy * 0.46),
-        TILE * (0.18 + hash2(x + i, y, B.geo.seed+2) * 0.16));
+    const seed=B.geo.seed;
+    // 엇갈린 세 줄로 심어 군락 중앙이 비거나 한쪽으로 몰리지 않게 한다.
+    for(let row=0;row<3;row++) {
+      const count=row===1?4:3;
+      for(let i=0;i<count;i++) {
+        const a=(i+.5)/count+(hash2(x+i,y+row,seed)-.5)*.12;
+        const b=.43+row*.22+hash2(y+i,x+row,seed+1)*.09;
+        const h=.29+hash2(x+row,y+i,seed+2)*.19;
+        drawTree(px+TILE*a,py+TILE*(b-h*.42),TILE*h*.62);
+      }
     }
   }
 
   function drawMountain(px, py, x, y) {
-    const n = hash2(x, y, B.geo.seed);
-    const elevation=B.geo.elevation[y][x];
-    const peaks = elevation>.55 ? [[0.28,0.88,0.53,0.3],[0.73,0.9,0.43,0.25],[0.52,0.82,0.7,0.3]] : [[0.3,0.86,0.33,0.3],[0.66,0.88,0.43,0.34]];
-    peaks.forEach((p, i) => {
-      const cx = px + TILE * (p[0] + (n - 0.5) * 0.05);
-      const by = py + TILE * p[1];
-      const h = TILE * p[2] * (.65 + elevation * .35);
-      const w = TILE * (p[3] + ((n + i * 0.3) % 0.14));
-      ctx.fillStyle = 'rgba(0,0,0,.3)';
-      ctx.beginPath(); ctx.ellipse(cx, by, w * 1.05, TILE * 0.07, 0, 0, Math.PI * 2); ctx.fill();
-      const tip=cx+w*(n-.5)*.45;
-      ctx.beginPath();
-      ctx.moveTo(cx-w,by);ctx.lineTo(cx-w*.71,by-h*.28);ctx.lineTo(cx-w*.48,by-h*(.46+n*.19));
-      ctx.lineTo(tip-w*.13,by-h*.77);ctx.lineTo(tip,by-h);ctx.lineTo(tip+w*.26,by-h*.69);
-      ctx.lineTo(cx+w*.56,by-h*(.33+n*.13));ctx.lineTo(cx+w,by);
-      ctx.closePath();
-      ctx.fillStyle = lg(cx - w, by, cx + w, by - h, [[0, B.geo.style.rockDark], [0.45, B.geo.style.rockLight], [1, B.geo.style.rockDark]]);
-      ctx.fill();
-      ctx.beginPath();ctx.moveTo(tip,by-h);ctx.lineTo(tip-w*.1,by-h*.65);ctx.lineTo(cx-w*.3,by-h*.24);ctx.lineTo(cx-w*.65,by);ctx.lineTo(cx-w,by);ctx.closePath();
-      ctx.fillStyle='rgba(220,222,182,.15)';ctx.fill();
-      ctx.beginPath();ctx.moveTo(tip+w*.26,by-h*.69);ctx.lineTo(cx+w*.1,by-h*.29);ctx.lineTo(cx+w*.35,by);ctx.lineTo(cx+w,by);ctx.closePath();ctx.fillStyle='rgba(24,41,34,.19)';ctx.fill();
-      /* 능선 하이라이트 */
-      ctx.beginPath();
-      ctx.moveTo(cx, by - h);
-      ctx.lineTo(cx - w * 0.16, by - h * 0.34);
-      ctx.lineTo(cx + w * 0.2, by - h * 0.52);
-      ctx.closePath();
-      ctx.fillStyle = 'rgba(255,255,255,.08)'; ctx.fill();
-      ctx.beginPath();
-      ctx.moveTo(cx, by - h);
-      ctx.lineTo(cx - w * 0.58, by - h * 0.04);
-      ctx.strokeStyle = 'rgba(240,246,236,.16)';
-      ctx.lineWidth = Math.max(1, TILE * 0.018);
-      ctx.stroke();
-      if(B.geo.style.surface==='cliffs' || B.geo.theme==='loess') {
-        ctx.strokeStyle='rgba(226,219,189,.23)';ctx.lineWidth=Math.max(.7,TILE*.014);
-        for(let j=1;j<5;j++){const yy=by-h*j*.16,ww=w*(1-j*.16);ctx.beginPath();ctx.moveTo(cx-ww,yy);ctx.lineTo(cx+ww,yy+TILE*.02);ctx.stroke();}
-      }
-      /* 바위 결 */
-      ctx.strokeStyle = 'rgba(18,22,18,.18)';
-      ctx.lineWidth = Math.max(1, TILE * 0.014);
-      ctx.beginPath();
-      ctx.moveTo(cx + w * 0.18, by - h * 0.08);
-      ctx.lineTo(cx + w * 0.42, by - h * 0.42);
-      ctx.stroke();
-    });
+    const n=hash2(x,y,B.geo.seed), style=B.geo.style;
+    const height=.54+B.geo.elevation[y][x]*.25;
+    const peak=(a,b,w,h)=>paintPeak(ctx,px+TILE*a,py+TILE*b,TILE*w,TILE*h,
+      n+a,style.rockLight,style.rockDark,false);
+    peak(.5+(n-.5)*.23,.81,.46,height);
+    peak(.26,.89,.27,.36+.18*n);
+    peak(.72,.91,.31,.55-.19*n);
+    for(let i=0;i<5;i++) {
+      const a=hash2(x+i,y,B.geo.seed);
+      paintTree(ctx,px+TILE*(.1+.8*a),py+TILE*(.88+.08*hash2(y+i,x,4)),
+        TILE*(.09+.09*a),n+i,'pine');
+    }
   }
 
   function drawFort(px, py, owner) {

@@ -212,6 +212,37 @@ Battle.start({
   onEnd: x => { res3 = x; }
 });
 check(!!Battle.state && !Battle.state.over, '수동: 전투가 시작되지 않음');
+// 한 프레임에 들어온 여러 휠 입력은 누적하되 지형은 마지막에 한 번만 갱신한다.
+{
+  const frames = new Map(), b = Battle.state, base = b.backdrop;
+  let time = 0, id = 0;
+  global.requestAnimationFrame = fn => { frames.set(++id, fn); return id; };
+  global.cancelAnimationFrame = key => frames.delete(key);
+  const flush = () => {
+    const initial = b.backdrop;
+    for (let i=0; i<90 && frames.size; i++) {
+      const pending = [...frames.values()];
+      frames.clear();
+      time += 16;
+      pending.forEach(fn => fn(time));
+      if (frames.size) check(b.backdrop === initial, '배율 보간 중 지형 재생성');
+    }
+    check(!frames.size, '배율 보간 종료');
+  };
+  const wheel = els.battleCanvas.handlers.wheel;
+  for (let i=0; i<5; i++) wheel({clientX:198, clientY:126, deltaY:-100, preventDefault(){}});
+  check(frames.size===1 && b.backdrop===base, '휠 입력 프레임 병합');
+  flush();
+  check(Math.abs(b.backdrop.__view.scale - Math.exp(.6)) < 1e-6, '누적 배율');
+  Battle.zoomReset();
+  Battle.zoomBy(1.25);
+  Battle.zoomReset();
+  check(frames.size===1, '연속 배율 버튼 프레임 병합');
+  flush();
+  check(b.backdrop===base && els.bZoomLabel.textContent==='×1.00', '기본 배율 및 지형 복원');
+  delete global.requestAnimationFrame;
+  delete global.cancelAnimationFrame;
+}
 let guard = 0;
 while (Battle.state && !Battle.state.over && guard++ < 500) {
   const B = Battle.state;
