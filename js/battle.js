@@ -9,7 +9,7 @@ const Battle = (function () {
   const DUEL_SCENE_MS = 2400;
   let TILE = 44, DPR = 1;
   // 부대 카드 배율 — 54 기준 카드가 타일 밖으로 튀어나오지 않게 살짝 줄인다
-  const CARD_FIT = 0.86;
+  const CARD_FIT = 0.97;
   let B = null, cv = null, ctx = null;
   const camera = { scale: 1, px: 0, py: 0 };
   let navigation = null, canvasObserver = null;
@@ -2610,6 +2610,7 @@ const Battle = (function () {
     x.clearRect(0,0,r.width,r.height);
     x.drawImage(B.backdropBase,0,0,r.width,r.height);
     const W = COLS*TILE,H = ROWS*TILE;
+    drawMiniViewport(x,r.width,r.height,camera,W,H);
     const sx = r.width/COLS,sy = r.height/ROWS;
     const friend = B.playerSide === 'def' ? 'def' : 'atk';
     const color = side => side === friend ? '#6ab9ff' : '#ff7a68';
@@ -2618,11 +2619,6 @@ const Battle = (function () {
       x.fillRect((f.x+.5)*sx-3,(f.y+.5)*sy-3,6,6);
       x.strokeRect((f.x+.5)*sx-3,(f.y+.5)*sy-3,6,6);
     });
-    const left = -camera.px/camera.scale/W*r.width,top = -camera.py/camera.scale/H*r.height;
-    const w = r.width/camera.scale,h = r.height/camera.scale;
-    x.fillStyle = 'rgba(255,235,168,.10)';x.fillRect(left,top,w,h);
-    x.strokeStyle = '#fff0b0';x.lineWidth = 1.2;
-    x.strokeRect(left+.6,top+.6,Math.max(0,w-1.2),Math.max(0,h-1.2));
     const units = B.units.filter(u => u.alive && u.troops > 0);
     // 선택 부대를 맨 위에 그린다. 행군 중에는 본 전장과 같은 보간 좌표를 사용한다.
     units.slice().sort((a,b) => Number(a === B.sel)-Number(b === B.sel)).forEach(u => {
@@ -2698,6 +2694,29 @@ const Battle = (function () {
     ctx.restore();
   }
 
+  // 이동 가능 칸은 하나의 영역으로 묶되 각 칸의 중심을 남긴다.
+  function drawMoveRange(tiles) {
+    const cells = new Set(tiles.map(p => p.y * COLS + p.x));
+    ctx.save();
+    ctx.beginPath();
+    for (const {x,y} of tiles) {
+      const l = x*TILE, t = y*TILE, r = l+TILE, b = t+TILE;
+      const id = y*COLS+x;
+      ctx.fillStyle = 'rgba(46,164,213,.23)';
+      ctx.fillRect(l,t,TILE,TILE);
+      const dot = Math.max(1,TILE*.032);
+      ctx.fillStyle = '#bcf3ff';
+      ctx.fillRect(l+TILE/2-dot,t+TILE/2-dot,dot*2,dot*2);
+      if (!x || !cells.has(id-1)) { ctx.moveTo(l,t); ctx.lineTo(l,b); }
+      if (x===COLS-1 || !cells.has(id+1)) { ctx.moveTo(r,t); ctx.lineTo(r,b); }
+      if (!cells.has(id-COLS)) { ctx.moveTo(l,t); ctx.lineTo(r,t); }
+      if (!cells.has(id+COLS)) { ctx.moveTo(l,b); ctx.lineTo(r,b); }
+    }
+    ctx.strokeStyle = 'rgba(9,53,71,.6)'; ctx.lineWidth = 3; ctx.stroke();
+    ctx.strokeStyle = '#85e2ff'; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.restore();
+  }
+
   function draw() {
     if (!B || !ctx) return;
     const W = COLS * TILE, H = ROWS * TILE;
@@ -2720,7 +2739,7 @@ const Battle = (function () {
       const myTurn = B.side === B.playerSide && !B.auto && !u.acted;
       const point = myTurn && (B.mode === 'select' || B.mode === 'move');
       if ((B.mode === 'move' || (B.mode === 'select' && myTurn)) && !u.moved) {
-        mark(moveRange(u), 'rgba(120,200,255,.16)', 'rgba(120,200,255,.45)');
+        drawMoveRange(moveRange(u));
       }
       if (B.mode === 'atk' || point) mark(attackTargets(u), 'rgba(255,90,60,.20)', 'rgba(255,110,80,.65)');
       if (B.mode === 'strat' && B.strat) mark(stratTargets(u, B.strat), 'rgba(230,190,90,.18)', 'rgba(240,200,110,.6)');
@@ -2729,8 +2748,6 @@ const Battle = (function () {
       if (B.mode === 'volley') mark(volleyTargets(u), 'rgba(150,235,140,.20)', 'rgba(175,240,165,.65)');
       if (B.mode === 'fire') mark(fireTargets(u), 'rgba(255,146,58,.22)', 'rgba(255,170,90,.7)');
     }
-    B.units.forEach(x => { if (x.alive) drawUnit(x); });
-    drawFx();
     /* 비네트 — 전장이 한 장의 그림처럼 보이도록 테두리를 눌러준다 */
     if (ctx.createRadialGradient) {
       const vg = ctx.createRadialGradient(W / 2, H * 0.46, Math.min(W, H) * 0.32, W / 2, H / 2, Math.max(W, H) * 0.74);
@@ -2742,6 +2759,8 @@ const Battle = (function () {
         ctx.fillRect(0, 0, W, H);
       }
     }
+    B.units.forEach(x => { if (x.alive) drawUnit(x); });
+    drawFx();
     drawFloats();
     drawMinimap();
   }
@@ -2756,7 +2775,7 @@ const Battle = (function () {
       const sx=canvas.width/W,sy=canvas.height/H;
       ctx=canvas.getContext('2d');
       ctx.setTransform(sx*target.scale,0,0,sy*target.scale,sx*target.px,sy*target.py);
-      try { drawGround(W,H);drawScenery();drawWater(W,H);drawProps();drawRiverNames();drawGrid(W,H); }
+      try { drawGround(W,H);drawScenery();shadeLand(ctx,W,H,.34);drawWater(W,H);drawProps();drawRiverNames();drawGrid(W,H); }
       finally { ctx=current; }
       return canvas;
     };
@@ -2832,11 +2851,13 @@ const Battle = (function () {
     g.rivers.forEach(r=>{
       [r.left,r.right].forEach(bank=>{shoreLine(bank,r);ctx.strokeStyle='rgba(195,206,164,.42)';ctx.lineWidth=TILE*.085;ctx.stroke();
         shoreLine(bank,r);ctx.strokeStyle='rgba(205,230,215,.38)';ctx.lineWidth=Math.max(.8,TILE*.018);ctx.stroke();});
-      shoreLine(r.pts,r);ctx.strokeStyle='rgba(12,58,72,.24)';ctx.lineWidth=r.w*TILE*.36;ctx.stroke();
-      for(let i=3;i<r.pts.length-3;i+=7) {
+      for (const width of [.72,.49,.28]) {
+        shoreLine(r.pts,r);ctx.strokeStyle='rgba(9,61,80,.12)';ctx.lineWidth=r.w*TILE*width;ctx.stroke();
+      }
+      for(let i=3;i<r.pts.length-3;i+=3) {
         const a=r.pts[i-2], b=r.pts[i+2], p=r.pts[i], dx=b[0]-a[0], dy=b[1]-a[1], len=Math.hypot(dx,dy)||1;
         const off=(hash2(i,g.seed,2)-.5)*r.w*.55, nx=-dy/len*off, ny=dx/len*off;
-        ctx.strokeStyle='rgba(192,224,216,.25)';ctx.lineWidth=Math.max(.7,TILE*.013);
+        ctx.strokeStyle='rgba(193,241,231,.4)';ctx.lineWidth=Math.max(.7,TILE*.013);
         ctx.beginPath();ctx.moveTo((p[0]+nx-dx/len*.2)*TILE,(p[1]+ny-dy/len*.2)*TILE);
         ctx.lineTo((p[0]+nx+dx/len*.25)*TILE,(p[1]+ny+dy/len*.25)*TILE);ctx.stroke();
       }
@@ -3250,7 +3271,7 @@ const Battle = (function () {
     }
     /* 카드 본체 — 위에서 빛을 받는 금속판 */
     formPath(ctx, form, cx, cy, CW, CH, 0);
-    ctx.fillStyle = lg(cx, cy, cx, cy + CH, [[0, '#1a2a1f'], [0.45, '#0f1a13'], [1, '#070d09']]);
+    ctx.fillStyle = lg(cx, cy, cx, cy + CH, [[0, mine ? '#244867' : '#66332c'], [.52, '#101d1b'], [1, '#060d0e']]);
     ctx.fill();
     ctx.strokeStyle = u.color; ctx.lineWidth = 2 * k; ctx.stroke();
     // 가는 안쪽 하이라이트가 외곽의 곡면을 살린다.
@@ -3296,7 +3317,7 @@ const Battle = (function () {
     ctx.fillStyle = 'rgba(255,255,255,.04)'; ctx.fill();
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     /* 병종 표식 — 작은 원 안의 한자 */
-    const brk = 5.6 * k, brx = cx + 9 * k, bry = cy + 9.5 * k;
+    const brk = 5 * k, brx = cx + 9 * k, bry = cy + 7.5 * k;
     ctx.beginPath(); ctx.arc(brx, bry, brk, 0, Math.PI * 2);
     ctx.fillStyle = 'rgba(8,14,10,.92)'; ctx.fill();
     ctx.strokeStyle = 'rgba(230,195,124,.45)'; ctx.lineWidth = 1 * k; ctx.stroke();
@@ -3308,7 +3329,7 @@ const Battle = (function () {
     /* 진형 표식 — 카드 안쪽에 넣어 윤곽과 겹치는 돌출부를 없앤다. */
     const look = formLook(form);
     const tw = 13 * k, th = 8.6 * k;
-    const tx = cx + CW - tw - 4 * k, ty = cy + 4.5 * k;
+    const tx = cx + CW - tw - 4 * k, ty = cy + 3 * k;
     pRound(ctx, tx, ty, tw, th, 3.4 * k);
     ctx.fillStyle = 'rgba(10,16,12,.92)'; ctx.fill();
     ctx.strokeStyle = look.tint; ctx.lineWidth = 1.2 * k; ctx.stroke();
@@ -3326,11 +3347,11 @@ const Battle = (function () {
       ctx.fillText('火', cx + 7 * k, cy + CH - 7 * k);
     }
     /* 이름 · 병력 */
-    ctx.font = 'bold ' + (11 * k).toFixed(1) + 'px "Malgun Gothic"';
+    ctx.font = 'bold ' + (12 * k).toFixed(1) + 'px "Malgun Gothic"';
     ctx.fillStyle = mine ? '#ffffff' : '#f0e9d8';
     ctx.shadowColor = 'rgba(0,0,0,.85)'; ctx.shadowBlur = 2.4 * k;
-    ctx.fillText(u.name, px, py - 4.5 * k, CW - 6 * k);
-    ctx.font = 'bold ' + (10 * k).toFixed(1) + 'px "Malgun Gothic"';
+    ctx.fillText(u.name, px, py - 3.6 * k, CW - 6 * k);
+    ctx.font = 'bold ' + (10.5 * k).toFixed(1) + 'px "Malgun Gothic"';
     ctx.fillStyle = '#ffe9a8';
     ctx.fillText(commas(u.troops), px, py + 6 * k);
     ctx.shadowColor = 'transparent'; ctx.shadowBlur = 0;

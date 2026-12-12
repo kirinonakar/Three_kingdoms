@@ -1215,6 +1215,39 @@ function overlayGrain(x, W, H, alpha, mode) {
   x.fillRect(0, 0, W, H);
   x.restore();
 }
+// 서로 다른 크기의 명암을 한 번만 합성하고 두 지도의 지면 좌표에 고정한다.
+let landTexture;
+function shadeLand(x, W, H, strength) {
+  if (!landTexture) {
+    const tile = document.createElement('canvas'), g = tile.getContext('2d');
+    if (!g || !g.createImageData) return;
+    tile.width = 1024; tile.height = 768;
+    g.fillStyle = '#808080'; g.fillRect(0, 0, tile.width, tile.height);
+    const noise = document.createElement('canvas'), n = noise.getContext('2d');
+    let seed = 194;
+    for (let w = 16; w <= tile.width; w *= 2) {
+      noise.width = w; noise.height = w * .75;
+      const pixels = n.createImageData(w, noise.height);
+      if (!pixels || !pixels.data) return;
+      const d = pixels.data;
+      for (let i = 0; i < d.length; i += 4) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        d[i] = d[i+1] = d[i+2] = seed >>> 24;
+        d[i+3] = 255;
+      }
+      n.putImageData(pixels, 0, 0);
+      g.globalAlpha = 1 / Math.sqrt(w / 16);
+      g.drawImage(noise, 0, 0, tile.width, tile.height);
+    }
+    landTexture = tile;
+  }
+  x.save();
+  x.globalCompositeOperation = 'overlay';
+  x.globalAlpha = strength;
+  x.drawImage(landTexture, 0, 0, W, H);
+  x.restore();
+}
+
 /* 결정적 난수 — 같은 입력이면 언제나 같은 결과 (지형 결이 흔들리지 않게) */
 function jitter(i, s) {
   const v = Math.sin(i * 127.1 + (s || 0) * 311.7) * 43758.5453;
@@ -1425,10 +1458,11 @@ function drawRangeGeo(x, rg) {
   const P = resample(projPts(rg.pts), Math.max(8, rg.s * 1.1));
   const snow = rg.s >= 7;
   x.save();
+  x.globalAlpha = .72;
   for (let i = 0; i < P.length; i++) {
-    const p = P[i];
-    const f = 0.7 + 0.55 * ((i * 7919) % 11) / 11;
-    const h = rg.s * f, w = h * 1.05;
+    const p = [P[i][0] + (jitter(i, 11) - .5) * rg.s,
+               P[i][1] + (jitter(i, 12) - .5) * rg.s * 1.6];
+    const h = rg.s * (.65 + jitter(i, 13) * 1.55), w = h * (.8 + jitter(i, 14) * .45);
     /* 봉우리 밑동 그림자 — 산이 땅에 앉아 있는 느낌 */
     const sh = x.createLinearGradient(0, p[1] - h * 0.06, 0, p[1] + h * 0.34);
     sh.addColorStop(0, 'rgba(12,10,8,.30)');
@@ -1496,23 +1530,12 @@ function drawRiverGeo(x, rv) {
   x.save();
   x.lineJoin = 'round';
   x.lineCap = 'round';
-  /* 강둑 그늘 */
-  tracePath(x, P, false, 0.62);
-  x.strokeStyle = 'rgba(8,24,28,.5)'; x.lineWidth = rv.w + 7.5; x.stroke();
-  /* 물빛 — 은은한 발광 */
-  tracePath(x, P, false, 0.62);
-  x.strokeStyle = 'rgba(46,106,134,.9)'; x.lineWidth = rv.w + 3.6; x.stroke();
-  x.shadowColor = 'rgba(96,186,214,.5)';
-  x.shadowBlur = Math.max(4, rv.w * 1.2);
-  tracePath(x, P, false, 0.62);
-  x.strokeStyle = 'rgba(74,152,184,.95)'; x.lineWidth = rv.w + 1.0; x.stroke();
-  x.shadowBlur = 0;
-  x.shadowColor = 'transparent';
-  /* 물결 하이라이트 */
-  tracePath(x, P, false, 0.62);
-  x.strokeStyle = 'rgba(168,224,240,.85)'; x.lineWidth = Math.max(0.9, rv.w * 0.42); x.stroke();
-  tracePath(x, P, false, 0.62);
-  x.strokeStyle = 'rgba(234,250,255,.5)'; x.lineWidth = Math.max(0.5, rv.w * 0.15); x.stroke();
+  tracePath(x, P, false, .62);
+  x.strokeStyle = 'rgba(19,44,43,.58)'; x.lineWidth = rv.w + 3; x.stroke();
+  x.strokeStyle = '#40818c'; x.lineWidth = rv.w + .9; x.stroke();
+  x.strokeStyle = 'rgba(147,215,207,.64)'; x.lineWidth = rv.w * .68; x.stroke();
+  x.setLineDash([8, 15, 3, 23]);
+  x.strokeStyle = 'rgba(227,252,229,.62)'; x.lineWidth = .8; x.stroke();
   x.restore();
 }
 /* 지형 이름 : 선분 방향에 맞춰 기울이되 거꾸로 뒤집히지 않게 보정 */
@@ -1667,7 +1690,11 @@ function buildTerrainLayer(camera) {
 
   /* 세력 영토 — 지형 바탕 위, 호수·하천·산맥 아래에 채색한다. */
   drawTerritories(x);
+  x.save();
+  tracePath(x, coast, true, .35); x.clip();
+  shadeLand(x, W, H, .27);
   drawLandscapeDetail(x, T);
+  x.restore();
 
   /* 호수 */
   T.lakes.forEach(lk => {
@@ -1743,7 +1770,7 @@ function buildTerrainLayer(camera) {
     x.font = '13px ' + SERIF;
     x.textAlign = 'center';
     x.textBaseline = 'middle';
-    x.fillStyle = 'rgba(150,206,222,.32)';
+    x.fillStyle = 'rgba(163,218,228,.63)';
     x.fillText(s.name, p[0], p[1]);
     x.restore();
   });
@@ -1757,7 +1784,8 @@ function drawLandscapeDetail(x, terrain) {
     const left=Math.min(...xs),right=Math.max(...xs),top=Math.min(...ys),bottom=Math.max(...ys);
     x.save();tracePath(x,P,true,.3);x.clip();
     for(let gy=top;gy<bottom;gy+=12) for(let gx=left;gx<right;gx+=15) {
-      const n=jitter(gx*1.7+gy*.31,ri+14), px=gx+n*8,py=gy+jitter(gx+gy,3)*6;
+      const n=jitter(gx*1.7+gy*.31,ri+14), px=gx+n*14,py=gy+jitter(gx+gy,3)*12;
+      if (jitter(gx-gy*.32,ri+1)<.32) continue;
       if(region.kind==='forest') {
         x.fillStyle='rgba(24,53,34,.25)';x.beginPath();x.ellipse(px+2,py+2,5,2,0,0,7);x.fill();
         x.fillStyle=n>.5?'rgba(100,137,77,.34)':'rgba(37,76,47,.4)';
@@ -1890,7 +1918,7 @@ function quadPt(a, q, b, t) {
 function drawLinks(x, sc) {
   const sel = G.sel, hov = hover, pf = G.pf;
   const seen = {};
-  const dash = [6 / sc, 6 / sc];
+  const dash = [3 / sc, 5 / sc];
   x.save();
   x.lineCap = 'round';
   Object.keys(G.cities).forEach(n => {
@@ -1918,11 +1946,11 @@ function drawLinks(x, sc) {
       x.beginPath(); x.moveTo(c.x, c.y); x.quadraticCurveTo(q.x, q.y, d.x, d.y);
       x.setLineDash([]);
       x.strokeStyle = 'rgba(10,16,12,' + (hotSel ? .55 : .38) + ')';
-      x.lineWidth = (w + 3.2) / sc;
+      x.lineWidth = (w + (hotSel ? 3 : 1.6)) / sc;
       x.stroke();
 
       x.beginPath(); x.moveTo(c.x, c.y); x.quadraticCurveTo(q.x, q.y, d.x, d.y);
-      x.setLineDash(hotSel ? [dash[0] * .7, dash[1] * .7] : dash);
+      x.setLineDash(hotSel || hotHov ? [] : dash);
       x.strokeStyle = 'rgba(' + rgb + ',' + alpha + ')';
       x.lineWidth = w / sc;
       if (hotSel) { x.shadowColor = 'rgba(255,224,150,.7)'; x.shadowBlur = 8 / sc; }
@@ -1998,22 +2026,16 @@ function cityLabelLayout(x, names, labelScale = 1, markerScale = 1) {
   const destinations=destPick()?.cands || [];
   const key=cvM.width+':'+cvM.height+':'+labelScale+':'+markerScale+':'+view.scale+':'+view.px+':'+view.py+':'+G.sel+':'+hover+':'+G.pf+':'+destinations.join(',')+':'+names.map(n=>n+':'+G.cities[n].x+':'+G.cities[n].y+':'+citySize(G.cities[n]).rank+':'+G.cities[n].owner).join('|');
   if(cityLabelCache && cityLabelCache.key===key) return cityLabelCache.labels;
-  const taken=names.map(n=>{const c=screenFromWorld(G.cities[n].x,G.cities[n].y),rank=citySize(G.cities[n]).rank,roof=rank===3?25:rank===2?18:14;return {name:n,x:c.x-27*markerScale,y:c.y-roof*markerScale,w:54*markerScale,h:(roof+21)*markerScale};}),labels={};
+  const taken=names.map(n=>{const c=screenFromWorld(G.cities[n].x,G.cities[n].y),rank=citySize(G.cities[n]).rank,roof=rank===3?25:rank===2?18:14;return {name:n,x:c.x-27*markerScale,y:c.y-roof*markerScale,w:54*markerScale,h:(roof+23)*markerScale};}),labels={};
   const s=v=>v*labelScale;
   x.font='bold '+s(14)+'px "Batang","바탕",Georgia,serif';
   const priority=n=>(n===G.sel?10000:0)+(n===hover?5000:0)+(destinations.includes(n)?1000:0)+(G.cities[n].owner===G.pf?100:0)+citySize(G.cities[n]).rank;
   names.slice().sort((a,b)=>priority(b)-priority(a) || G.cities[a].y-G.cities[b].y || G.cities[a].x-G.cities[b].x).forEach(n=>{
     const c=screenFromWorld(G.cities[n].x,G.cities[n].y),width=x.measureText(n).width;
     const rank=citySize(G.cities[n]).rank;
-    // PC에서는 성 지붕 바로 위에 고정한다. 축소 중 충돌 회피로 이름표가 멀어지지 않는다.
-    if (labelScale <= 1.4) {
-      const dx=-width/2,dy=-(rank===3?25:rank===2?18:14)*markerScale-s(6);
-      labels[n]={dx,dy,width,box:{x:c.x+dx-s(6),y:c.y+dy-s(14),w:width+s(12),h:s(20)}};
-      return;
-    }
     // 이름표의 가장자리를 성에 붙인다. 밀집 지역도 외곽의 빈 공간까지 밀어내지 않는다.
     const roof=rank===3?25:rank===2?18:14;
-    const above=-roof*markerScale-2-s(5.5),below=21*markerScale+s(13.5),side=27*markerScale+s(5.5);
+    const above=-roof*markerScale-2-s(5.5),below=24*markerScale+s(13.5),side=27*markerScale+s(5.5);
     const candidates=[[-width/2,above],[-width/2,below],[side,s(4)],[-width-side,s(4)],
       [-width/2-s(5),above],[-width/2+s(5),above]];
     let best=candidates[0],bestOverlap=Infinity,bestCollision=Infinity;
@@ -2027,7 +2049,7 @@ function cityLabelLayout(x, names, labelScale = 1, markerScale = 1) {
       if (collision < .1) { best=[dx,dy]; bestCollision=collision; break; }
     }
     const box={x:c.x+best[0]-s(6),y:c.y+best[1]-s(14),w:width+s(12),h:s(20)};
-    const visible=bestCollision<.1 || n===G.sel || n===hover;
+    const visible=labelScale<=1.4 || bestCollision<.1 || n===G.sel || n===hover;
     labels[n]={dx:best[0],dy:best[1],width,box,visible};
     if (visible) taken.push(box);
   });
@@ -2092,10 +2114,14 @@ function drawCities(x, sc) {
       x.strokeStyle = 'rgba(6,11,8,.75)'; x.lineWidth = s(1); x.stroke();
     }
     drawCityGlyph(x, c, size, col, markerScale);
-    x.fillStyle = '#fff'; x.font = 'bold ' + s(10.5) + 'px ' + SANS;
+    x.font = 'bold ' + s(11.5) + 'px ' + SANS;
+    const count = troopLabel(c.troops), badge = x.measureText(count).width + s(9);
+    pRound(x, c.x - badge/2, c.y + s(8), badge, s(14), s(4));
+    x.fillStyle = 'rgba(9,20,19,.89)'; x.fill();
+    x.fillStyle = isSel ? '#ffe8a6' : '#fff9e9';
     x.textAlign = 'center'; x.textBaseline = 'middle';
     x.shadowColor = 'rgba(0,0,0,.8)'; x.shadowBlur = s(2); x.shadowOffsetY = s(0.6);
-    x.fillText(troopLabel(c.troops), c.x, c.y + s(15));
+    x.fillText(count, c.x, c.y + s(15));
     x.shadowColor = 'transparent'; x.shadowBlur = 0; x.shadowOffsetY = 0;
     x.textBaseline = 'alphabetic';
     /* 이름표 — 어두운 판 위에 얹어 어떤 지형에서도 읽히게 */
@@ -2107,15 +2133,15 @@ function drawCities(x, sc) {
       x.save();
       pRound(x, L.x - ls(5.5), L.y - ls(13.5), nw + ls(11), ls(19), ls(4.5));
       const pg = x.createLinearGradient(0, L.y - ls(13.5), 0, L.y + ls(5.5));
-      pg.addColorStop(0, isSel ? 'rgba(60,46,20,.92)' : 'rgba(10,16,12,.86)');
-      pg.addColorStop(1, isSel ? 'rgba(32,24,11,.86)' : 'rgba(6,10,8,.72)');
+      pg.addColorStop(0, isSel ? '#ffedb9' : '#172923');
+      pg.addColorStop(1, isSel ? '#e3b668' : '#081412ed');
       x.fillStyle = pg; x.fill();
       x.strokeStyle = isSel ? 'rgba(255,216,140,.7)' : hexA(col, .4);
       x.lineWidth = s(1); x.stroke();
       x.restore();
       x.lineWidth = ls(3.5); x.strokeStyle = 'rgba(6,11,8,.92)';
-      x.strokeText(n, L.x, L.y);
-      x.fillStyle = isSel ? '#ffe6a8' : '#f8f2e2';
+      if (!isSel) x.strokeText(n, L.x, L.y);
+      x.fillStyle = isSel ? '#291d0d' : '#f8f2e2';
       x.fillText(n, L.x, L.y);
     }
     if (isCapital(c)) {
@@ -2382,6 +2408,28 @@ function renderMapFactionLegend() {
   }
 }
 
+// 확대 영역 밖만 어둡게 하고 모서리는 화면 크기와 무관하게 같은 굵기로 그린다.
+function drawMiniViewport(x, width, height, camera, W, H) {
+  const left = -camera.px / camera.scale / W * width;
+  const top = -camera.py / camera.scale / H * height;
+  const w = width / camera.scale, h = height / camera.scale;
+  x.save();
+  x.fillStyle = 'rgba(3,14,18,.46)';
+  x.fillRect(0, 0, width, top);
+  x.fillRect(0, top + h, width, height - top - h);
+  x.fillRect(0, top, left, h);
+  x.fillRect(left + w, top, width - left - w, h);
+  x.strokeStyle = 'rgba(255,225,158,.76)'; x.lineWidth = 1;
+  x.strokeRect(left+.5, top+.5, w-1, h-1);
+  x.strokeStyle = '#fff1be'; x.lineWidth = 2;
+  const len = Math.min(7, w/4, h/4);
+  for (const dx of [1,-1]) for (const dy of [1,-1]) {
+    const a = left + (dx > 0 ? 1 : w-1), b = top + (dy > 0 ? 1 : h-1);
+    x.beginPath(); x.moveTo(a + dx*len,b); x.lineTo(a,b); x.lineTo(a,b + dy*len); x.stroke();
+  }
+  x.restore();
+}
+
 function drawMinimap() {
   const panel = $('mapMinimap');
   if (panel && !panel.open) return;
@@ -2393,20 +2441,24 @@ function drawMinimap() {
   const width = Math.max(1,Math.round(rect.width*ratio)),height = Math.max(1,Math.round(rect.height*ratio));
   if (mini.width !== width) mini.width = width;
   if (mini.height !== height) mini.height = height;
-  const x = mini.getContext('2d'),sx = width/MAP_WIDTH,sy = height/MAP_HEIGHT;
-  x.setTransform(1,0,0,1,0,0); x.clearRect(0,0,width,height);
-  x.drawImage(terrainBaseLayer,0,0,width,height);
-  x.setTransform(sx,0,0,sy,0,0);
-  Object.values(G.cities).forEach(c => {
-    x.beginPath(); x.arc(c.x,c.y,(c.name === G.sel ? 2.5 : 1.6)*ratio/sx,0,Math.PI*2);
+  const x = mini.getContext('2d'), w = rect.width, h = rect.height;
+  x.setTransform(width/w,0,0,height/h,0,0);
+  x.clearRect(0,0,w,h);
+  x.drawImage(terrainBaseLayer,0,0,w,h);
+  drawMiniViewport(x,w,h,view,MAP_WIDTH,MAP_HEIGHT);
+  const cities = Object.values(G.cities);
+  cities.sort((a,b) => Number(a.name === G.sel) - Number(b.name === G.sel));
+  for (const c of cities) {
+    const cx = c.x*w/MAP_WIDTH, cy = c.y*h/MAP_HEIGHT, selected = c.name === G.sel;
+    const size = selected ? 3 : w < 110 ? 1.5 : 2;
+    if (selected) {
+      x.beginPath(); x.arc(cx,cy,5,0,Math.PI*2);
+      x.lineWidth = 1.5; x.strokeStyle = '#fff0aa'; x.stroke();
+    }
+    x.beginPath(); x.arc(cx,cy,size,0,Math.PI*2);
     x.fillStyle = G.factions[c.owner]?.color || '#8b9a8e'; x.fill();
-  });
-  const left = -view.px/view.scale,top = -view.py/view.scale,w = MAP_WIDTH/view.scale,h = MAP_HEIGHT/view.scale;
-  x.fillStyle = 'rgba(255,235,168,.12)'; x.fillRect(left,top,w,h);
-  x.strokeStyle = '#fff0b0'; x.lineWidth = 1.5*ratio/sx;
-  const inset = x.lineWidth/2;
-  x.strokeRect(left+inset,top+inset,Math.max(0,w-2*inset),Math.max(0,h-2*inset));
-  x.setTransform(1,0,0,1,0,0);
+    x.strokeStyle = '#081714'; x.lineWidth = 1; x.stroke();
+  }
 }
 
 function fitMapResolution() {
