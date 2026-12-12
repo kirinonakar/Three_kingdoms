@@ -100,10 +100,19 @@ const Sound = (function () {
     voice([o], nodes, bus, t, t + dur + 0.02);
     air(t, 0.032, vol * 0.13, 2600, 1100, 0.6, bus, pan);
   }
-  function flute(f, t, dur, vol, bus, pan = 0.26) {
+  function flute(f, t, dur, vol, bus, pan = 0.26, breath = false) {
     const o = ctx.createOscillator(), h = ctx.createOscillator(), vibrato = ctx.createOscillator();
     const vg = ctx.createGain(), hg = ctx.createGain(), g = ctx.createGain();
     o.type = h.type = 'sine'; o.frequency.value = f; h.frequency.value = f * 2;
+    if (breath) {
+      // 입김이 자리 잡을 때 살짝 끌어올리고 긴 음 끝에서 힘을 뺀다.
+      for (const source of [o, h]) {
+        source.detune.setValueAtTime(-24, t);
+        source.detune.linearRampToValueAtTime(0, t + Math.min(0.11, dur * 0.25));
+        source.detune.setValueAtTime(0, t + dur * 0.76);
+        source.detune.linearRampToValueAtTime(-12, t + dur);
+      }
+    }
     vibrato.frequency.value = 4.7; vg.gain.setValueAtTime(0, t);
     vg.gain.linearRampToValueAtTime(f * 0.003, t + Math.min(0.5, dur / 2));
     vibrato.connect(vg); vg.connect(o.frequency);
@@ -113,7 +122,8 @@ const Sound = (function () {
     g.gain.linearRampToValueAtTime(0, t + dur);
     const nodes = [vg, hg, g]; output(g, bus, pan, nodes);
     voice([o, h, vibrato], nodes, bus, t, t + dur + 0.02);
-    air(t + 0.035, dur * 0.85, vol * 0.16, 1700, 1100, 0.5, bus, pan);
+    // 지도·전투에서는 피리의 첫 호흡만 짧게 남긴다.
+    air(t + 0.035, breath ? 0.085 : dur * 0.85, vol * (breath ? 0.09 : 0.16), 1700, 1100, 0.5, bus, pan);
   }
   function pad(f, t, dur, vol, bus, pan) {
     const a = ctx.createOscillator(), b = ctx.createOscillator();
@@ -307,42 +317,50 @@ const Sound = (function () {
         [0, null, 4, 7, 9, null, 12, null, 14, null, null, 12, 9, null, 7, null],
         [4, null, null, 2, 0, null, -5, null, 0, null, null, null, null, null, null, null]
       ] },
-    map: { bpm: 78, root: 146.832, level: 0.72, pad: 0.014,
-      harmony: [0, -3, -5, 0],
-      phrases: [
-        [0, null, 4, null, 7, null, null, 9, 7, null, 4, null, 2, null, null, null],
-        [4, null, 7, 9, 12, null, 9, null, 7, null, null, 4, 2, null, 4, null],
-        [9, null, 12, null, 14, null, 12, 9, 7, null, 9, null, 4, null, null, null],
-        [7, null, 4, null, 2, null, -5, null, 0, null, null, null, null, null, 2, null]
+    // 마디별 [저음, 중성부, 상성부, 분산화음 끝음]. D3 기준 반음 단위.
+    // 선율은 [8분음표 위치, D4 기준 반음, 길이]로 쉼과 붙임줄을 직접 지정한다.
+    map: { bpm: 88, root: 146.832, level: 0.72,
+      // D – Bm – G – A – Em – G – A – D. 지속음과 고쟁의 응답은 같은 3화음 안에 둔다.
+      chords: [
+        [-12, 4, 7, 12], [-15, 0, 4, 9], [-7, 0, 9, 12], [-5, 2, 7, 11],
+        [-10, 5, 9, 14], [-7, 0, 9, 12], [-5, 2, 7, 11], [-12, 4, 7, 12]
+      ],
+      theme: [
+        [[0,4,2],[3,12,1],[4,7,3]], [[1,12,2],[3,9,1],[4,4,3]],
+        [[0,5,3],[4,2,1],[5,0,3]], [[2,2,3],[6,-5,1]],
+        [[0,2,2],[2,5,1],[3,9,2],[6,14,2]], [[0,12,4],[5,9,1],[6,5,2]],
+        [[0,7,2],[3,2,4]], [[0,0,5],[7,-5,1]]
+      ],
+      bridge: [
+        [[1,7,2],[3,12,1],[4,16,4]], [[0,9,3],[4,12,1],[5,16,2]],
+        [[0,9,4],[5,12,1],[6,9,2]], [[0,7,2],[3,4,1],[4,2,3]],
+        [[1,2,1],[2,5,2],[4,9,1],[5,14,3]], [[0,12,3],[4,9,2],[6,5,1]],
+        [[0,7,2],[2,4,1],[3,2,4]], [[0,0,6]]
       ] },
-    battle: { bpm: 108, root: 146.832, level: 0.66, pad: 0.017,
-      harmony: [0, -2, -5, 0],
-      phrases: [
-        [0, null, 0, 7, 0, null, 3, null, 5, null, 3, 0, -2, null, -5, null],
-        [0, null, 7, null, 10, 7, 5, null, 3, null, 5, 7, 3, null, 0, null],
-        [12, null, 10, 7, 5, null, 7, null, 10, null, 12, 10, 7, null, 5, null],
-        [3, null, 5, null, 7, 5, 3, null, 0, null, -5, null, 0, null, null, null]
+    battle: { bpm: 108, root: 146.832, level: 0.66,
+      chords: [
+        [-12, 0, 7, 12], [-16, 0, 8, 15], [-14, 2, 10, 14], [-12, 3, 7, 12],
+        [-7, 0, 8, 12], [-16, 3, 8, 15], [-14, 2, 5, 10], [-5, 0, 7, 14]
+      ],
+      theme: [
+        [[0,0,2],[3,0,1],[4,7,3]], [[0,8,2],[2,7,1],[3,3,4]],
+        [[0,5,3],[4,2,2],[6,-2,1]], [[0,0,5],[6,3,1],[7,5,1]],
+        [[0,8,3],[3,7,1],[4,5,3]], [[0,3,2],[3,8,2],[6,12,2]],
+        [[0,10,3],[4,5,2],[6,2,1]], [[0,7,4],[6,-5,1],[7,-2,1]]
+      ],
+      bridge: [
+        [[0,12,3],[3,10,1],[4,7,2],[6,3,1]], [[0,8,2],[2,12,1],[3,15,4]],
+        [[0,14,2],[2,10,1],[3,5,2],[6,10,2]], [[0,12,5],[6,7,2]],
+        [[0,5,2],[3,8,1],[4,12,3]], [[0,15,3],[4,12,2],[6,8,1]],
+        [[0,10,2],[2,5,1],[3,2,3],[6,-2,1]], [[0,0,3],[4,-5,3]]
       ] }
   };
-  // A(주제) → B(관악 응답) → C(새 선율·분산화음) → D(여백과 종지).
-  // 단순 음색 교체에 그치지 않고 32마디 단위로 선율·반주·타악 밀도가 바뀐다.
-  const DEVELOPMENT = {
-    title: [
-      [12,null,9,null,7,null,4,null,2,null,4,7,9,null,null,null],
-      [7,null,9,12,14,null,12,null,9,null,7,null,4,null,null,null],
-      [4,null,2,null,0,4,7,null,9,null,7,4,2,null,null,null],
-      [7,null,4,null,2,null,-5,null,0,null,null,null,null,null,null,null]],
-    map: [
-      [12,null,7,9,12,null,14,null,16,null,14,12,9,null,7,null],
-      [9,null,7,4,2,null,4,null,7,9,12,null,9,null,null,null],
-      [4,7,9,null,12,null,9,7,4,null,2,null,4,7,null,null],
-      [9,null,7,null,4,2,null,-5,0,null,null,null,7,null,2,null]],
-    battle: [
-      [0,3,7,null,10,null,7,5,3,null,0,3,5,null,7,null],
-      [12,null,10,12,15,null,12,10,7,null,5,3,0,null,null,null],
-      [7,5,3,null,0,null,-2,0,3,5,7,null,10,7,5,null],
-      [3,null,0,-2,-5,null,-2,null,0,null,null,null,7,null,0,null]]
-  };
+  const TITLE_DEVELOPMENT = [
+    [12,null,9,null,7,null,4,null,2,null,4,7,9,null,null,null],
+    [7,null,9,12,14,null,12,null,9,null,7,null,4,null,null,null],
+    [4,null,2,null,0,4,7,null,9,null,7,4,2,null,null,null],
+    [7,null,4,null,2,null,-5,null,0,null,null,null,null,null,null,null]
+  ];
   function setScene(details) {
     if(!details) return;
     scene={...scene,...details};
@@ -371,52 +389,114 @@ const Sound = (function () {
     r.voices.forEach(v => v.sources.forEach(s => { try { s.stop(Math.min(v.end, end + 0.02)); } catch (_) {} }));
     r.cleanup = setTimeout(() => dispose(r), (seconds + 0.1) * 1000);
   }
-  function playStep(s, t) {
-    const m = MOOD[s.name], i = s.step % 64, beat = i % 8, phrase = Math.floor(i / 16);
-    const cycle = Math.floor(s.step / 64), eighth = 30 / m.bpm, bus = s.input;
-    const battle = s.name === 'battle', root = m.root;
-    const section=cycle%4, open=section===3, developing=section>=2;
-    const vel = 0.96 + Math.random() * 0.08;
+  // 긴 활과 짧은 활에 같은 음색을 쓰되 활의 압력에 따라 배음이 열렸다 닫힌다.
+  function bowString(f, t, dur, vol, bus, pan, short = false) {
+    const o = ctx.createOscillator(), lp = ctx.createBiquadFilter(), g = ctx.createGain();
+    const attack = Math.min(dur * 0.3, short ? 0.028 : 0.24);
+    o.setPeriodicWave(stringWave);
+    o.frequency.value = f;
+    o.detune.setValueAtTime(-9, t);
+    o.detune.linearRampToValueAtTime(3, t + attack);
+    o.detune.linearRampToValueAtTime(-2, t + dur);
+    lp.Q.value = 0.55;
+    lp.frequency.setValueAtTime(f * 1.6, t);
+    lp.frequency.exponentialRampToValueAtTime(Math.min(3600, f * 7), t + attack);
+    lp.frequency.exponentialRampToValueAtTime(f * 1.5, t + dur);
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(vol, t + attack);
+    g.gain.linearRampToValueAtTime(vol * 0.72, t + dur * 0.63);
+    g.gain.linearRampToValueAtTime(0, t + dur);
+    o.connect(lp); lp.connect(g);
+    const nodes = [lp, g]; output(g, bus, pan, nodes);
+    voice([o], nodes, bus, t, t + dur + 0.02);
+  }
+
+  function playTitle(m, bus, t, i, section, eighth, vel) {
+    const phrase = Math.floor(i / 16), beat = i % 8;
     if (i % 16 === 0) {
-      const bass = pitch(root / 2, m.harmony[phrase]);
+      const bass = pitch(m.root / 2, m.harmony[phrase]);
       pad(bass, t, eighth * 17, m.pad, bus, -0.24);
       pad(bass * 3, t + 0.035, eighth * 16.5, m.pad * 0.48, bus, 0.24);
       pluck(bass * 2, t, 2, 0.052, bus, -0.1);
+      drum(t, 0.055, 82, bus, -0.1);
     }
-    const n = (developing?DEVELOPMENT[s.name]:m.phrases)[phrase][i % 16];
+    const n = (section >= 2 ? TITLE_DEVELOPMENT : m.phrases)[phrase][i % 16];
     if (n !== null) {
-      const f = pitch(root * 2, n);
-      if(section!==1 || beat%2===0) pluck(f, t + (beat % 2 ? 0.012 : 0), battle ? 0.75 : 1.65,
-        (battle ? 0.058 : 0.064) * vel * (beat === 0 ? 1.08 : 0.92), bus, -0.25);
-      if(section===1 || (developing && i%8===0)) flute(f,t+.025,eighth*(open?3.6:2.4),battle?.026:.034,bus);
-      // 두 번째 순환에서는 관악기가 응답하고 쉼표를 남겨 전개한다.
-      if (!battle && section===0 && i % 8 === 0 && scene.season===1)
+      const f = pitch(m.root * 2, n);
+      if (section !== 1 || beat % 2 === 0)
+        pluck(f, t + (beat % 2 ? 0.012 : 0), 1.65, 0.064 * vel * (beat === 0 ? 1.08 : 0.92), bus, -0.25);
+      if (section === 1 || (section >= 2 && beat === 0))
+        flute(f, t + 0.025, eighth * (section === 3 ? 3.6 : 2.4), 0.034, bus);
+      if (section === 0 && beat === 0 && scene.season === 1)
         flute(f, t + 0.045, eighth * 3.2, 0.037, bus);
     }
-    if (!battle && cycle % 2 === 0 && (i === 8 || i === 40))
-      flute(pitch(root * 2, i === 8 ? 7 : 9), t + 0.025, eighth * 5.5, 0.04, bus);
-    if (battle) {
-      if (beat === 0 || (!open && (beat === 3 || beat === 6)))
-        drum(t, (beat === 0 ? 0.16 : 0.09) * vel * (1+scene.tension*.12), beat === 0 ? 85 : 110, bus, beat === 3 ? 0.2 : -0.12);
-      if (beat === 2 || beat === 7) wood(t + 0.008, 0.035 * vel, bus, 0.3);
-      if (i % (open?4:2) === 0) pluck(pitch(root, [0,7,12,7][Math.floor(beat/2)] + m.harmony[phrase]), t, 0.32, 0.029, bus, 0.16);
-      if (i === 62 || i === 63) drum(t, i === 63 ? 0.095 : 0.065, 125, bus, 0.15);
-      if (i === 0 && cycle % 2 === 0) metal(root, t, 2.6, 0.055, bus, -0.25);
-    } else {
-      if (beat === 0 && (s.name === 'map' || i % 16 === 0))
-        drum(t, s.name === 'map' ? 0.078 : 0.055, 82, bus, -0.1);
-      if (s.name === 'map' && beat === 4) wood(t, 0.029, bus, 0.25);
-      if (i === 48 && cycle % 2 === 1) metal(root * 4, t, 1.8, 0.032, bus, 0.3);
+    if (section % 2 === 0 && (i === 8 || i === 40))
+      flute(pitch(m.root * 2, i === 8 ? 7 : 9), t + 0.025, eighth * 5.5, 0.04, bus);
+    if (i === 48 && section % 2 === 1) metal(m.root * 4, t, 1.8, 0.032, bus, 0.3);
+    if (section === 2 && beat % 2 === 1)
+      pluck(pitch(m.root, m.harmony[phrase] + [0,4,7,9][Math.floor(beat / 2)]), t + 0.018, eighth * 2, 0.023, bus, 0.35);
+  }
+
+  function playStep(s, t) {
+    const m = MOOD[s.name], i = s.step % 64, beat = i % 8, bar = Math.floor(i / 8);
+    const section = Math.floor(s.step / 64) % 4, eighth = 30 / m.bpm, bus = s.input;
+    const vel = 0.96 + Math.random() * 0.08;
+    if (s.name === 'title') return playTitle(m, bus, t, i, section, eighth, vel);
+
+    const battle = s.name === 'battle', quiet = section === 3;
+    const chord = m.chords[bar], bass = pitch(m.root, chord[0]);
+    const part = k => pitch(m.root, chord[k]);
+    if (beat === 0) {
+      const barDuration = eighth * 8;
+      pad(bass, t, battle ? eighth * 9 : barDuration, battle ? 0.021 : 0.013, bus, -0.08);
+      bowString(part(1), t + 0.03, battle ? eighth * 8.4 : barDuration - 0.03, battle ? 0.027 : 0.016, bus, -0.36);
+      bowString(part(2), t + 0.08, battle ? eighth * 8 : barDuration - 0.08, quiet ? 0.012 : battle ? 0.018 : 0.014, bus, 0.38);
     }
-    if(developing && !open && beat%2===1) {
-      const chord=battle?[0,3,7,10]:[0,4,7,9];
-      pluck(pitch(root,m.harmony[phrase]+chord[Math.floor(beat/2)]),t+.018,eighth*2,.023,bus,.35);
+    // 8마디씩 주제, 악기 교대, 고음 전개, 주제의 느슨한 재현.
+    for (const [at, n, length] of (section === 2 ? m.bridge : m.theme)[bar]) {
+      if (beat !== at || (quiet && length === 1)) continue;
+      const f = pitch(m.root * 2, n), dur = eighth * length;
+      const accent = vel * (length === 1 ? 0.72 : 1);
+      if (battle) {
+        bowString(f, t, dur * 0.96, 0.048 * accent, bus, -0.12);
+        if (!quiet && (section === 2 || length >= 2))
+          pluck(f / 2, t + 0.01, 1.1, 0.061 * accent, bus, 0.24);
+        if (section === 1 && length >= 3) flute(f, t + 0.025, dur, 0.022, bus, 0.26, true);
+      } else {
+        const winds = (bar % 4 >= 2) !== (section === 1);
+        if (winds || (section === 2 && length >= 3))
+          flute(f, t + 0.018, dur * 0.96, 0.034 * accent, bus, 0.26, true);
+        else pluck(f, t + (beat % 2 ? 0.018 : 0), Math.min(1.5 + dur * 0.55, dur + 0.46), 0.081 * accent, bus, -0.22);
+      }
     }
-    // 하천의 숨결·건조한 바람을 낮게 깔아 장소감을 준다. 음악 버스로 보내 음소거도 함께 적용한다.
-    if(i%16===0 && s.name!=='title') {
-      const wet=['wet','gorge','basin'].includes(scene.theme);
-      air(t,eighth*12,wet?.018:.011,wet?1450:480,wet?950:280,.5,bus,.4,.6);
+    if (!battle) {
+      // 저음이 첫 박과 셋째 박을 짚고 고쟁은 마디마다 다른 엇박으로 받는다.
+      if (beat === 0) pluck(bass * 2, t, 1.95, 0.064, bus, -0.14);
+      if (beat === 4 && (!quiet || bar % 2 === 0))
+        bowString(bass * 2, t, eighth * 1.35, 0.041 * vel, bus, -0.18, true);
+      if (beat === (bar % 2 ? 2 : 3) || (!quiet && beat === 6) || (section === 2 && beat === 1)) {
+        const string = beat === 1 ? 1 : beat === 6 ? 3 : 2;
+        pluck(part(string), t + 0.014, 1.45, 0.042 * vel, bus, 0.35);
+      }
+      if (!quiet && beat === 7 && bar % 2 && bar !== 7)
+        pluck(part(2) * 2, t, 0.96, 0.029 * vel, bus, -0.32);
+      if (beat === 5 && bar % 2 && scene.season === 1)
+        pluck(part(2) * 2, t, 1.6, 0.022, bus, -0.42);
+      return;
     }
+
+    // 전고의 3+3+2 강세에 낮은 현이 엇박으로 응답한다.
+    const drive = scene.tension, fill = bar % 4 === 3 && !quiet;
+    if (beat === 0 || (!quiet && (beat === 3 || beat === 6)) || (quiet && beat === 4 && bar % 2))
+      drum(t, (beat === 0 ? 0.16 : 0.085) * vel * (1 + drive * 0.15), beat === 3 ? 118 : 83, bus, beat === 3 ? 0.2 : -0.12);
+    if (beat === 0 || beat === 4 || (!quiet && (beat === 2 || beat === 7 || (drive > 0.5 && beat === 5))))
+      bowString(bass * (beat === 2 || beat === 7 ? 3 : 2), t + 0.012, eighth * 0.8, 0.054 * vel, bus, 0.17, true);
+    if (!quiet && (beat === 2 || (drive > 0.3 && beat === 5))) wood(t, 0.025 * vel, bus, 0.32);
+    if (fill && beat === 7) {
+      drum(t, 0.076, 128, bus, 0.24);
+      if (drive > 0.6 || section === 2) drum(t + eighth / 2, 0.098, 106, bus, -0.26);
+    }
+    if (i === 0 && section % 2 === 0) metal(m.root, t, 2.6, 0.046, bus, -0.25);
   }
   function tick() {
     if (!ctx || ctx.state !== 'running' || !score || !opt.bgm) return;
@@ -438,7 +518,7 @@ const Sound = (function () {
       if (score) retire(score, 1.1);
       // 빠른 장면 전환으로 잔향 그래프가 무한히 쌓이지 않게 한다.
       while (routes.size >= 3) dispose(routes.values().next().value);
-      score = makeRoute(musicBus, mood === 'battle' ? 0.18 : 0.3, 0);
+      score = makeRoute(musicBus, mood === 'title' ? 0.3 : mood === 'battle' ? 0.12 : 0.19, 0);
       Object.assign(score, { name: mood, step: 0, nextAt: ctx.currentTime + 0.045 });
       routes.add(score);
       glide(score.out.gain, MOOD[mood].level, ctx.currentTime, 0.85);
